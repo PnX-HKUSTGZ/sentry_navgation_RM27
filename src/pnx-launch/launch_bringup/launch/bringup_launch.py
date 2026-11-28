@@ -62,6 +62,17 @@ def _validate_launch_contract(context):
             "slam:=true and use_ground_truth_odom:=true are mutually exclusive: "
             "both pipelines would publish the map->odom localization transform."
         )
+    localization_mode = (
+        LaunchConfiguration("localization_mode", default="auto")
+        .perform(context).strip().lower()
+    )
+    if localization_mode not in {"auto", "prior_map", "loop"}:
+        raise RuntimeError("localization_mode must be one of: auto, prior_map, loop")
+    if localization_mode == "loop" and (slam or use_ground_truth):
+        raise RuntimeError(
+            "localization_mode:=loop selects the Point-LIO backend; it is mutually "
+            "exclusive with slam:=true and use_ground_truth_odom:=true."
+        )
     if slam and navigation_mode != "legacy":
         raise RuntimeError(
             "slam:=true currently supports navigation_mode:=legacy only. MINCO "
@@ -113,6 +124,7 @@ def generate_launch_description():
     use_ground_truth_odom = LaunchConfiguration("use_ground_truth_odom")
     deployment = LaunchConfiguration("deployment")
     navigation_mode = LaunchConfiguration("navigation_mode")
+    localization_mode = LaunchConfiguration("localization_mode")
     enable_legacy_terrain = LaunchConfiguration("enable_legacy_terrain")
 
     # Create our own temporary YAML files that include substitutions
@@ -228,6 +240,14 @@ def generate_launch_description():
         description="Select legacy or minco navigation",
     )
 
+    declare_localization_mode_cmd = DeclareLaunchArgument(
+        "localization_mode",
+        default_value="auto",
+        description="Point-LIO backend localization: auto (default; uses rm27_backend "
+        "constraint.mode from the params file), prior_map, or loop (startup-pose anchor + "
+        "loop closure; needs startup_pose)",
+    )
+
     declare_enable_legacy_terrain_cmd = DeclareLaunchArgument(
         "enable_legacy_terrain",
         default_value="auto",
@@ -283,6 +303,7 @@ def generate_launch_description():
                     "cmd_vel_smoothed_topic": cmd_vel_smoothed_topic,
                     "slam": slam,
                     "use_ground_truth_odom": use_ground_truth_odom,
+                    "localization_mode": localization_mode,
                 }.items(),
             ),
             IncludeLaunchDescription(
@@ -331,6 +352,7 @@ def generate_launch_description():
     ld.add_action(declare_use_ground_truth_odom_cmd)
     ld.add_action(declare_deployment_cmd)
     ld.add_action(declare_navigation_mode_cmd)
+    ld.add_action(declare_localization_mode_cmd)
     ld.add_action(declare_enable_legacy_terrain_cmd)
     ld.add_action(OpaqueFunction(function=_validate_launch_contract))
 

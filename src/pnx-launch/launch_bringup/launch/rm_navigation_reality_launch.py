@@ -89,6 +89,7 @@ def generate_launch_description():
     use_robot_state_pub = LaunchConfiguration("use_robot_state_pub")
     use_rviz = LaunchConfiguration("use_rviz")
     navigation_mode = LaunchConfiguration("navigation_mode")
+    localization_mode = LaunchConfiguration("localization_mode")
     enable_legacy_terrain = LaunchConfiguration("enable_legacy_terrain")
 
     # Declare the launch arguments
@@ -184,6 +185,14 @@ def generate_launch_description():
         description="Use VirtualGL / EGL to accelerate RViz when available",
     )
 
+    declare_localization_mode_cmd = DeclareLaunchArgument(
+        "localization_mode",
+        default_value="auto",
+        description="Point-LIO backend localization: auto (default; uses rm27_backend "
+        "constraint.mode from the params file), prior_map, or loop (startup-pose anchor + "
+        "loop closure; needs startup_pose)",
+    )
+
     declare_navigation_mode_cmd = DeclareLaunchArgument(
         "navigation_mode",
         default_value="legacy",
@@ -256,6 +265,7 @@ def generate_launch_description():
             "use_respawn": use_respawn,
             "deployment": "reality",
             "navigation_mode": navigation_mode,
+            "localization_mode": localization_mode,
             "enable_legacy_terrain": enable_legacy_terrain,
         }.items(),
     )
@@ -278,6 +288,7 @@ def generate_launch_description():
     ld.add_action(declare_rviz_hardware_acceleration_cmd)
     ld.add_action(declare_use_respawn_cmd)
     ld.add_action(declare_navigation_mode_cmd)
+    ld.add_action(declare_localization_mode_cmd)
     ld.add_action(declare_enable_legacy_terrain_cmd)
 
     # Add the actions to launch all of the navigation nodes

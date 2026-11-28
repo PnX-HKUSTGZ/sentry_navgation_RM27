@@ -41,6 +41,8 @@ TEST(NavigationOutputQueue,
   }
   ASSERT_EQ(published.size(), 19U);
   EXPECT_EQ(published.back(), frame(19).stamp_ns);
+  EXPECT_EQ(queue.expired(), 0U);
+  EXPECT_EQ(queue.overflow(), 0U);
 }
 
 TEST(NavigationOutputQueue,
@@ -65,6 +67,27 @@ TEST(NavigationOutputQueue,
         ADD_FAILURE();
         return true;
       }));
+  EXPECT_EQ(queue.expired(), 0U); // 预览时间水位覆盖不等于 TF 超时。
+}
+
+TEST(NavigationOutputQueue, DelayedTfRetriesSameFrameWithoutNextScan) {
+  Queue queue;
+  queue.synchronize(context);
+  ASSERT_TRUE(queue.push(frame(1), Pose::Identity(), 42, start));
+  for (int delay = 0; delay < 40; delay += 20) {
+    EXPECT_FALSE(queue.publishNewestReady(
+        start + std::chrono::milliseconds(delay), frame(1).stamp_ns, -1,
+        [](const auto &) { return false; }));
+  }
+  EXPECT_TRUE(queue.publishNewestReady(
+      start + 40ms, frame(1).stamp_ns, -1, [](const auto &sample) {
+        EXPECT_EQ(sample.frame.stamp_ns, frame(1).stamp_ns);
+        EXPECT_EQ(sample.payload, 42);
+        EXPECT_EQ(sample.received, start);
+        return true;
+      }));
+  EXPECT_EQ(queue.size(), 0U);
+  EXPECT_EQ(queue.expired(), 0U);
 }
 
 TEST(NavigationOutputQueue,

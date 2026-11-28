@@ -18,7 +18,7 @@ import yaml
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, GroupAction, SetEnvironmentVariable, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, GroupAction, LogInfo, SetEnvironmentVariable, OpaqueFunction
 from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import LoadComposableNodes, Node
@@ -42,6 +42,7 @@ def generate_launch_description():
     use_respawn = LaunchConfiguration("use_respawn")
     log_level = LaunchConfiguration("log_level")
     use_ground_truth_odom = LaunchConfiguration("use_ground_truth_odom")
+    localization_mode = LaunchConfiguration("localization_mode", default="auto")
 
     run_gicp = UnlessCondition(use_ground_truth_odom)
     lifecycle_nodes = ["map_server"]
@@ -127,6 +128,13 @@ def generate_launch_description():
         "use_ground_truth_odom",
         default_value="False",
         description="Use simulation ground-truth localization instead of Point-LIO and GICP",
+    )
+
+    declare_localization_mode_cmd = DeclareLaunchArgument(
+        "localization_mode",
+        default_value="auto",
+        description="Backend global constraint for Point-LIO navigation: auto (use "
+        "rm27_backend constraint.mode from params_file), prior_map, or loop",
     )
 
     start_point_lio_node = Node(
@@ -216,6 +224,7 @@ def generate_launch_description():
     ld.add_action(declare_use_respawn_cmd)
     ld.add_action(declare_log_level_cmd)
     ld.add_action(declare_use_ground_truth_odom_cmd)
+    ld.add_action(declare_localization_mode_cmd)
 
     # Add the actions to launch all of the localiztion nodes
     ld.add_action(start_point_lio_node)
@@ -230,10 +239,34 @@ def generate_launch_description():
             return []
         if not enabled:
             raise ValueError("Point-LIO navigation requires rm27_backend.enabled=true")
-        return [Node(
-            package="rm27_backend", executable="rm27_backend_node", name="rm27_backend",
+        backend = configuration.get("rm27_backend", {}).get("ros__parameters", {})
+        mode = localization_mode.perform(context).strip().lower()
+        source = "launch argument localization_mode"
+        if mode == "auto":
+            # 未显式传参时沿用所选参数文件（含仿真 world profile 合并结果）的 constraint.mode。
+            mode = str(backend.get("constraint.mode", "prior_map")).strip().lower()
+            source = "params_file rm27_backend constraint.mode"
+        if mode not in {"prior_map", "loop"}:
+            raise ValueError(
+                f"navigation needs backend mode prior_map or loop, got '{mode}' from {source}; "
+                "odometry is a bypass-only mode. Set constraint.mode or pass localization_mode:=...")
+        if mode == "loop":
+            # 方案 A：出生位姿把首段图建在 map 系，回环抑制漂移；地图包只提供 ROG 背景。
+            if backend.get("startup_pose.enabled") is not True:
+                raise ValueError(
+                    "localization_mode:=loop requires rm27_backend startup_pose.enabled=true "
+                    "and a measured startup_pose.map_from_base (map<-base_footprint spawn pose) "
+                    "in the selected params file or world profile")
+            overrides = {"prior_map.file": prior_pcd_file, "constraint.mode": "loop",
+                         "output.publish_tf": True}
+        else:
             # 预处理地图包默认位于 prior_pcd_file + .rm27，也可由 YAML 显式指定。
-            output="screen", parameters=[configured_params, {"prior_map.file": prior_pcd_file, "constraint.mode": "prior_map", "output.publish_tf": True, "recovery.navigation_grid": map_yaml_file}],
+            overrides = {"prior_map.file": prior_pcd_file, "constraint.mode": "prior_map",
+                         "output.publish_tf": True, "recovery.navigation_grid": map_yaml_file}
+        return [LogInfo(msg=f"[launch_bringup] rm27_backend localization mode: {mode} (from {source})"),
+                Node(
+            package="rm27_backend", executable="rm27_backend_node", name="rm27_backend",
+            output="screen", parameters=[configured_params, overrides],
             arguments=["--ros-args", "--log-level", log_level],
             condition=UnlessCondition(use_ground_truth_odom),
         )]

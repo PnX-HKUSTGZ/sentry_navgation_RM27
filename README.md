@@ -113,6 +113,31 @@ source install/setup.bash
 
 当前 `RMUC2027.pcd` 从 RMUC2027 世界实际加载的 RM27 视觉网格采样，已通过坐标、Point-LIO/GICP 与短程往返导航检查。MINCO 和 legacy 的 RMUC2027 profile 均使用零先验变换；启动仍用 `world:=RMUC2027`。生成与验证见 [仿真点云说明](docs/rmuc2027_simulation_pointcloud.md)。旧官方 CAD 点云的严格兼容性失败结论见 [历史 CAD 报告](docs/rmuc2027_cad_pointcloud.md)。
 
+### 3.3 修改栅格地图或先验 PCD 后更新定位地图包
+
+Point-LIO 定位模式（`use_ground_truth_odom:=false`，仿真和实车都是）下，`rm27_backend` 从 `<prior_pcd_file>.rm27/` 读取离线地图包。地图包记录了 PGM、栅格 YAML、PCD 的 SHA256，以及生成时的 `map_from_pcd`；恢复视点和覆盖率也是按当时的栅格计算的。只要其中任何一项变了，后端就会报 `bundle digest mismatch` 或 `bundle and runtime map_from_pcd differ`，保持 `map_ready=0`，不发布 `map → odom`，导航会一直等待 `map` 帧。所以**每次修改 PGM/YAML/PCD，或调整 `prior_map.transform`，都要重新生成地图包**。GT 模式和 `slam:=true` 不读取地图包。
+
+`*.pcd.rm27/` 被 `.gitignore` 忽略，不随提交分发；拉取新地图后也要在本机执行一次。
+
+```bash
+source /opt/ros/jazzy/setup.bash
+# 改完任意栅格地图或 PCD 后，直接运行即可：自动扫描仿真和实车两侧所有地图，只重建过期的
+python3 tools/mapping/refresh_relocalization_bundle.py
+source install/setup.bash   # 每个新终端启动前都要执行
+```
+
+不带参数时，脚本处理 `map/{simulation,reality}/` 下所有有同名 `pcd/<deploy>/<名字>.pcd` 的栅格，只有栅格、没有 PCD 的地图会显示 `[skip]`（它们本来就不能用于 Point-LIO 定位）。最后打印每张图的状态：`ok`（无需更新）、`updated`（已重建）、`stale`（`--check` 时过期）、`error`。常用选项：
+
+| 选项 | 作用 |
+| --- | --- |
+| `--check` | 只检查不修改；全部最新返回 0，有过期返回 1，出错返回 2，可用于启动前自检 |
+| `--deploy simulation` / `--deploy reality` | 只处理仿真或实车一侧 |
+| `--map-name <名字>` | 只处理一张图；名字即 `map/<deploy>/<名字>.yaml` 的文件名，仿真里对应 `nav_world` |
+| `--grid <yaml> --pcd <pcd> [--deploy reality]` | 处理不在默认目录的地图，例如实车用 `prior_pcd_file:=/abs/x.pcd` 启动时；`--deploy` 用于选择该侧参数文件 |
+| `--force` | 即使最新也重建 |
+| `--spacing <米>` | 覆盖率不足时减小视点间距后重跑 |
+| `--no-build` | 不重建 `launch_bringup` |
+
 ## 4. 启动
 
 下列命令均假设已构建并加载工作区。单机器人保持默认空 namespace，**省略 `namespace` 参数**；非空值会被拒绝，多机器人入口不属于当前支持范围。
@@ -183,6 +208,34 @@ ros2 launch launch_bringup rm_navigation_reality_launch.py \
 
 源码中 `use_robot_state_pub` 实际默认为 `true`；如需使用它，须先校准 `sentry_robot_description` 的固定模型。当前实车示例模型、仿真活动云台模型、驱动补偿各有独立参数，不能沿用旧 README 的统一安装偏移或 roll。当前驱动 JSON 为 `roll: 45.0`，这不是已完成的实车标定证据；避免在驱动与 TF 中重复补偿。仿真默认雷达相对 `gimbal_yaw` 为 `[0, 0.126, 0.130] m`、roll `-30°`，也不能直接复制到实车。
 
+### 4.4 回环定位模式（localization_mode:=loop）
+
+`localization_mode:=loop` 用已知出生位姿把后端位姿图的第一帧直接建在 map 系，之后靠 Scan Context 回环抑制漂移，不做先验地图配准。仿真和实车都适用。也可以不传该参数，在参数文件里把 `rm27_backend` 的 `constraint.mode` 设为 `loop`；启动日志会打印实际采用的模式及其来源：
+
+```bash
+# 仿真
+ros2 launch rm_27_stimulation sim_with_nav.launch.py world:=RMUC2027 \
+  use_ground_truth_odom:=false navigation_mode:=minco localization_mode:=loop
+# 实车（params 中须已填写实测出生位姿）
+ros2 launch launch_bringup rm_navigation_reality_launch.py \
+  world:=highbay2 navigation_mode:=minco slam:=false localization_mode:=loop
+```
+
+前提：
+
+- 所选参数文件或仿真 world profile 中 `rm27_backend` 的 `startup_pose.enabled: true`，并且 `startup_pose.map_from_base` 是 map←base_footprint 的实测出生位姿。否则 launch 直接报错。仿真 RMUC2027/RMUL2027 profile 已配置；实车 YAML 默认关闭，需要自行填写。
+- 仍需要地图包：其中的 `map.pcd` 作为 MINCO/ROG 车辆层的 map 系固定背景，没有它 ROG 会拒绝规划。后端只核对源 PCD 和 `prior_map.transform`，不核对栅格，所以只改 PGM 不影响 loop 模式。地图包和出生位姿都由 §3.3 的 `refresh_relocalization_bundle.py` 一并检查，`[loop]` 行显示出生位姿是否已启用并位于栅格空闲区。
+
+运行行为：
+
+- 启动时取同刻 `camera_init→base_footprint` 换算锚点。要求前端为首个 epoch，且自启动以来移动不超过 `loop.anchor.max_startup_offset`（默认 1 m），否则不使用出生锚。
+- 后端图异常断段时，在同一前端身份下沿用最后可信的 map←world 继续。
+- 前端重置或重启时，如果车在重置前最后约 0.5 s 内静止（线速度 ≤ `loop.anchor.reset_max_speed` 0.05 m/s，角速度 ≤ `reset_max_angular_speed_deg` 5°/s），并且新 epoch 首帧距新原点 ≤ `reset_max_offset`（0.2 m）、与重置前末帧间隔 ≤ `reset_max_gap`（10 s），就按"车未移动"自动续接；重置期间要保持停车。
+- 其他情况（行驶中或原地旋转时重置、前端连续性中断）转为 `LOST`，停发可信 TF，`fake_vel_transform` 停车；需在 RViz 用 `/initialpose` 按车辆实际位置重新锚定。行驶中失锚时，冻结位置会落后于实际位置（仿真中约 1 m），不能照着冻结位置点选。
+- 单次回环修正使输出跳变超过 `loop.anchor.jump_translation`（0.5 m）或 `jump_rotation_deg`（10°）时，定位代次递增，下游须等新规划后才放行。
+
+限制：锚点来自出生位姿或人工输入，**未经地图几何验证**，状态原因会标注 `not map-verified`。回环只能把车拉回到自己走过的历史，第一趟的漂移不会被修正。精度取决于出生位姿准确度和 Point-LIO 漂移，不能替代 `prior_map` 的全局定位。
+
 ## 5. 常用启动参数
 
 以具体入口的 `--show-args` 为准，不是所有内部参数都由顶层转发：
@@ -199,6 +252,7 @@ ros2 launch launch_bringup rm_navigation_reality_launch.py --show-args
 | `slam` | `false`；启用时须为 legacy、Point-LIO |
 | `navigation_mode` | `legacy` 或 `minco`，默认 `legacy` |
 | `use_ground_truth_odom` | 仿真默认 `true`；Point-LIO 验证必须显式设为 `false` |
+| `localization_mode` | Point-LIO 后端定位：默认 `auto`，使用所选参数文件（含仿真 world profile）中 `rm27_backend` 的 `constraint.mode`；也可显式传 `prior_map` 或 `loop`（见 4.4），显式值优先。显式 `loop` 须 `use_ground_truth_odom:=false`、`slam:=false` |
 | `namespace` | 默认空，省略；当前拒绝非空值 |
 | `use_sim_time` | 仿真 `true`，实车 `false` |
 | `params_file` | 按 simulation/reality 及模式选择 `nav2_params.yaml` 或 `minco_params.yaml`；自定义 MINCO 文件须为完整 profile |

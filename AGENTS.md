@@ -61,6 +61,7 @@ source install/setup.bash
 ## 4. 启动与配置合同
 
 - 只支持 `navigation_mode:=legacy` / `minco`。`minco_shadow` 已删除。两种模式互斥、启动时决定，不实现在线自动切换。
+- Point-LIO 后端定位由 `localization_mode` 选择，启动时决定：默认 `auto` 取所选参数文件/world profile 中 `rm27_backend` 的 `constraint.mode`，显式 `prior_map` / `loop` 优先。`loop` 要求所选参数/world profile 启用实测 `startup_pose`，与 GT、`slam:=true` 互斥；其锚点未经地图验证，不能当作全局定位证据。
 - 单机器人 `namespace` 保持默认空值，命令行省略该参数。非空值会被 launch 拒绝；不要通过只 remap 部分传感器/TF 来声称支持多机器人。
 - 普通仿真默认 `use_ground_truth_odom:=true`，会跳过 Point-LIO 与 GICP 链。测试 LIO、定位精度或后端时显式设 `false`。
 - `slam:=true` 只支持 `legacy`，且与 `use_ground_truth_odom:=true` 互斥。
@@ -82,7 +83,7 @@ source install/setup.bash
 - 时间判断区分传感器 stamp、ROS 仿真时间和单调墙钟。处理回退、重复、乱序、未来时间与接收超时，不能用增加 timeout 掩盖时间合同错误。
 - 原子 `FrontendFrame` 的里程计和完整世界系点云必须来自同一扫描、同时间戳，保留 instance/epoch/sequence。后端拒绝重复、旧代和乱序，连续性中断创建新 segment，不能跨重置连接里程计边。
 - 后端局部协方差使用 RIGHT 扰动 `[rho,phi]`，GTSAM 使用 `[phi,rho]`；前端位置与旋转误差的参考系不同，按现有适配器转换。
-- 后端采用两个包、同一进程、后台几何计算。普通导航强制 `constraint.mode=prior_map` 和后端 TF；独立节点仍支持旁路 odometry/loop。先验地图与回环互斥，五状态机统一验收恢复锚和正常地图因子。地图包由 `tools/mapping/prepare_relocalization_map.py` 从 PCD/PGM 生成，需核对哈希、坐标、视点覆盖与真实可辨识性。旧管理器不再由导航 launch 启动；不能把 NORMAL 或配准收敛本身当作全局定位正确的证据。
+- 后端采用两个包、同一进程、后台几何计算。普通导航按 `localization_mode`（默认读 YAML `constraint.mode`）选择 prior_map 或出生位姿锚定的 loop，两者都由后端发布 TF；独立节点仍支持旁路 odometry/loop。loop 导航仍需地图包 map.pcd 作为 ROG 背景。先验地图与回环互斥，五状态机统一验收恢复锚和正常地图因子。地图包由 `tools/mapping/prepare_relocalization_map.py` 从 PCD/PGM 生成，需核对哈希、坐标、视点覆盖与真实可辨识性。旧管理器不再由导航 launch 启动；不能把 NORMAL 或配准收敛本身当作全局定位正确的证据。
 
 ## 6. 控制、地图与资源边界
 

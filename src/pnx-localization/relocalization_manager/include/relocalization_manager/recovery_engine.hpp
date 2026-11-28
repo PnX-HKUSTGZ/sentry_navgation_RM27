@@ -97,4 +97,9 @@ private:
   std::string version_;
   std::shared_ptr<const PriorMap> verification_map_;
 };
+/// 只读取地图包 map 系背景云，供回环导航模式作为 ROG 固定背景。
+/// 核对格式、来源 PCD（非空时）、map_from_pcd 与 map.pcd 哈希；不加载恢复视点，也不核对导航栅格，
+/// 因此只改 PGM 不会使背景失效，改 PCD 或坐标变换则拒绝加载。
+Cloud::Ptr loadBundleBackground(
+  const std::string & bundle, const std::string & source_pcd, const Pose & alignment);
 }  // namespace rm27_backend

@@ -1379,3 +1379,83 @@ def test_tunnel_ramp_collision_surface_and_support_yaml_are_continuous():
     assert platform_bounds[0] - ramp_bounds[2] == pytest.approx(
         platform_start_x - ramp_end[0], abs=height_tolerance
     )
+
+
+LOCALIZATION_LAUNCH_FILE = BRINGUP_DIR / "launch" / "localization_launch.py"
+
+
+def _bringup_contract(monkeypatch, **overrides):
+    module = load_launch(BRINGUP_LAUNCH_FILE, "rm27_bringup_localization_mode")
+    monkeypatch.setattr(module, "get_package_share_directory", lambda _: str(BRINGUP_DIR))
+    context = make_context("simulation", "minco")
+    context.launch_configurations.update({"slam": "false", **overrides})
+    return module._validate_launch_contract(context)
+
+
+def test_bringup_validates_localization_mode(monkeypatch):
+    _bringup_contract(monkeypatch, use_ground_truth_odom="false", localization_mode="loop")
+    _bringup_contract(monkeypatch, use_ground_truth_odom="false")  # 未声明时为 auto
+    _bringup_contract(monkeypatch, use_ground_truth_odom="true", localization_mode="auto")  # GT 不启动后端，auto 不冲突
+    with pytest.raises(RuntimeError, match="prior_map, loop"):
+        _bringup_contract(monkeypatch, use_ground_truth_odom="false", localization_mode="odometry")
+    with pytest.raises(RuntimeError, match="mutually exclusive"):
+        _bringup_contract(monkeypatch, use_ground_truth_odom="true", localization_mode="loop")
+
+
+def _backend_parameters(monkeypatch, params_file, mode):
+    from launch.actions import OpaqueFunction
+
+    module = load_launch(LOCALIZATION_LAUNCH_FILE, f"rm27_localization_{mode}")
+    monkeypatch.setattr(module, "get_package_share_directory", lambda _: str(BRINGUP_DIR))
+    description = module.generate_launch_description()
+    context = LaunchContext()
+    context.launch_configurations.update({
+        "namespace": "", "map": "/tmp/m.yaml", "prior_pcd_file": "/tmp/p.pcd", "use_sim_time": "true",
+        "params_file": str(params_file), "use_ground_truth_odom": "false", "localization_mode": mode,
+        "log_level": "info", "use_composition": "false", "use_respawn": "false", "autostart": "true",
+        "container_name": "nav2_container"})
+    backend = [e for e in description.entities if isinstance(e, OpaqueFunction)][-1]
+    from launch_ros.actions import Node
+
+    nodes = [e for e in backend.execute(context) if isinstance(e, Node)]
+    assert len(nodes) == 1
+    raw = [p for p in getattr(nodes[0], "_Node__parameters") if isinstance(p, dict)][-1]
+    # launch_ros 把键值规范化为替换元组；在同一上下文求值后再断言。
+    value = lambda v: yaml.safe_load(perform_substitutions(context, list(v))) if isinstance(v, tuple) else v
+    return {perform_substitutions(context, list(k)): value(v) for k, v in raw.items()}
+
+
+def test_localization_launch_routes_loop_mode_with_world_startup_pose(monkeypatch, tmp_path):
+    simulation = load_launch(SIMULATION_LAUNCH_FILE, "rm27_sim_profile_for_loop")
+    resolved = simulation._apply_world_profile(
+        str(BRINGUP_DIR / "config/simulation/minco_params.yaml"), "RMUC2027")
+    loop = _backend_parameters(monkeypatch, resolved, "loop")
+    assert loop["constraint.mode"] == "loop" and loop["output.publish_tf"] is True
+    assert "recovery.navigation_grid" not in loop  # 回环模式只用地图包背景，不因改栅格失效
+    prior = _backend_parameters(monkeypatch, resolved, "prior_map")
+    assert prior["constraint.mode"] == "prior_map" and "recovery.navigation_grid" in prior
+
+
+def test_localization_launch_rejects_loop_without_startup_pose(monkeypatch):
+    with pytest.raises(ValueError, match="startup_pose.enabled=true"):
+        _backend_parameters(monkeypatch, BRINGUP_DIR / "config/reality/minco_params.yaml", "loop")
+
+
+def test_localization_launch_auto_mode_follows_params_yaml(monkeypatch, tmp_path):
+    simulation = load_launch(SIMULATION_LAUNCH_FILE, "rm27_sim_profile_for_auto")
+    resolved = Path(simulation._apply_world_profile(
+        str(BRINGUP_DIR / "config/simulation/minco_params.yaml"), "RMUC2027"))
+    configuration = yaml.safe_load(resolved.read_text())
+    for mode in ("loop", "prior_map"):
+        configuration["rm27_backend"]["ros__parameters"]["constraint.mode"] = mode
+        path = tmp_path / f"{mode}.yaml"
+        path.write_text(yaml.safe_dump(configuration))
+        assert _backend_parameters(monkeypatch, path, "auto")["constraint.mode"] == mode
+        # 显式启动参数仍优先于 YAML。
+        other = "prior_map" if mode == "loop" else "loop"
+        assert _backend_parameters(monkeypatch, path, other)["constraint.mode"] == other
+    configuration["rm27_backend"]["ros__parameters"]["constraint.mode"] = "odometry"
+    path = tmp_path / "odometry.yaml"
+    path.write_text(yaml.safe_dump(configuration))
+    with pytest.raises(ValueError, match="bypass-only"):
+        _backend_parameters(monkeypatch, path, "auto")

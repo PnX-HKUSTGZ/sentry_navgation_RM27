@@ -66,6 +66,17 @@ def _launch_sim_stack(context, *args, **kwargs):
             "slam:=true and use_ground_truth_odom:=true are mutually exclusive. "
             "Choose exactly one localization source."
         )
+    localization_mode = (
+        LaunchConfiguration("localization_mode", default="auto")
+        .perform(context).strip().lower()
+    )
+    if localization_mode not in {"auto", "prior_map", "loop"}:
+        raise RuntimeError("localization_mode must be one of: auto, prior_map, loop")
+    if localization_mode == "loop" and (use_ground_truth_odom or slam):
+        raise RuntimeError(
+            "localization_mode:=loop runs the Point-LIO backend; pass "
+            "use_ground_truth_odom:=false and keep slam:=false."
+        )
     if slam and navigation_mode != "legacy":
         raise RuntimeError(
             "slam:=true currently supports navigation_mode:=legacy only because "
@@ -162,6 +173,7 @@ def _launch_sim_stack(context, *args, **kwargs):
                             "use_ground_truth_odom"
                         ),
                         "navigation_mode": LaunchConfiguration("navigation_mode"),
+                        "localization_mode": LaunchConfiguration("localization_mode"),
                         "enable_legacy_terrain": LaunchConfiguration(
                             "enable_legacy_terrain"
                         ),
@@ -294,6 +306,13 @@ def generate_launch_description():
                 "navigation_mode",
                 default_value="legacy",
                 description="Select legacy or minco navigation",
+            ),
+            DeclareLaunchArgument(
+                "localization_mode",
+                default_value="auto",
+                description="Point-LIO backend localization: auto (default; uses rm27_backend "
+                "constraint.mode from the params file), prior_map, or loop (startup-pose anchor + "
+                "loop closure; needs startup_pose)",
             ),
             DeclareLaunchArgument(
                 "enable_legacy_terrain",

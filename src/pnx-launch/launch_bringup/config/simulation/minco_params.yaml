@@ -198,7 +198,7 @@ global_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 5.0
-        inflation_radius: 0.80
+        inflation_radius: 0.60
       use_sim_time: true
       update_frequency: 5.0
       publish_frequency: 2.0
@@ -1092,7 +1092,7 @@ rm27_backend:
     storage.disk_mb: 1024  # 每次记录的保守磁盘配额，单位 MiB；满后报错停止存盘。
     storage.directory: ""  # 空值关闭存盘；非空时自动创建唯一 run 子目录。
     output.frame: rm27_graph  # 未锚定先验地图时的旁路坐标系前缀，附加段编号；锚定后输出 map 系，均不广播 TF。
-    constraint.mode: loop  # 全局约束三选一：prior_map 先验地图配准，loop Scan Context 回环（全图），odometry 仅里程计；先验地图与回环互斥。
+    constraint.mode: loop  # 全局约束：prior_map 先验地图配准，loop 出生位姿锚定+Scan Context 回环，odometry 仅里程计（仅旁路）。导航 launch 未传 localization_mode 时使用此值，显式传参优先；先验地图与回环互斥。
     prior_map.gravity_aligned: true  # 地图与 camera_init 重力对齐；点到面优化内固定 roll/pitch，保留平移和偏航。
     recovery.navigation_grid: ""  # 导航地图 YAML；正常导航 launch 自动传入并核对 YAML/图像哈希。
     recovery.map_bundle: ""  # 离线地图包目录；空值使用 prior_map.file 加 .rm27 后缀。
@@ -1191,6 +1191,15 @@ rm27_backend:
     loop.threads: 2  # 后台回环验证的 TBB 线程数，限制与主线程争抢 CPU；0 沿用 graph.num_threads。
     loop.max_keyframes: 3000  # 回环模式全图与回环库的关键帧上限，超出后停止回环检索。
     loop.history_size: 200  # PCM 保留的已接受回环数量。
+    loop.anchor.translation_std: 0.05  # 回环导航锚点（出生位姿/连续/人工）的平移标准差，单位 m；仅 localization_mode:=loop 使用。
+    loop.anchor.rotation_std_deg: 1.0  # 回环导航锚点旋转标准差，单位度。
+    loop.anchor.max_startup_offset: 1.0  # 出生锚要求前端自启动以来移动不超过该距离，单位 m；超出说明车已离开出生点，改为等待 /initialpose。
+    loop.anchor.jump_translation: 0.5  # 单次回环修正使输出跳变超过该距离时递增定位代次，强制下游重新规划，单位 m。
+    loop.anchor.jump_rotation_deg: 10.0  # 单次回环修正输出转角跳变门限，单位度。
+    loop.anchor.reset_max_speed: 0.05  # 前端重置/重启时的暖续接：重置前最后约 0.5 s 线速度上限，单位 m/s；超出则 LOST 等待 /initialpose。
+    loop.anchor.reset_max_angular_speed_deg: 5.0  # 暖续接要求重置前角速度上限，单位度/秒；防止原地旋转时续接错误航向。
+    loop.anchor.reset_max_offset: 0.2  # 暖续接要求新 epoch 首帧距新原点不超过该距离，单位 m。
+    loop.anchor.reset_max_gap: 10.0  # 暖续接要求重置前末帧到新 epoch 首帧的源时间间隔上限，单位 s。
     loop.min_correspondences: 80  # 回环配准最少平面对应点数。
     loop.min_correspondence_ratio: 0.5  # 回环配准最小平面对应比例。
     loop.max_rmse: 0.25  # 回环配准点到面 RMSE 上限，单位 m。

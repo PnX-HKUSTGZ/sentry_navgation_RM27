@@ -140,6 +140,7 @@ def generate_launch_description():
     cmd_vel_smoothed_topic = LaunchConfiguration("cmd_vel_smoothed_topic")
     use_ground_truth_odom = LaunchConfiguration("use_ground_truth_odom")
     navigation_mode = LaunchConfiguration("navigation_mode")
+    localization_mode = LaunchConfiguration("localization_mode")
     enable_legacy_terrain = LaunchConfiguration("enable_legacy_terrain")
 
     configured_params = ParameterFile(
@@ -263,6 +264,14 @@ def generate_launch_description():
         ),
     )
 
+    declare_localization_mode_cmd = DeclareLaunchArgument(
+        "localization_mode",
+        default_value="auto",
+        description="Point-LIO backend localization: auto (default; uses rm27_backend "
+        "constraint.mode from the params file), prior_map, or loop (startup-pose anchor + "
+        "loop closure; needs startup_pose)",
+    )
+
     declare_navigation_mode_cmd = DeclareLaunchArgument(
         "navigation_mode",
         default_value="legacy",
@@ -324,6 +333,7 @@ def generate_launch_description():
             "use_ground_truth_odom": use_ground_truth_odom,
             "deployment": "simulation",
             "navigation_mode": navigation_mode,
+            "localization_mode": localization_mode,
             "enable_legacy_terrain": enable_legacy_terrain,
         }.items(),
     )
@@ -347,6 +357,7 @@ def generate_launch_description():
     ld.add_action(declare_cmd_vel_smoothed_topic_cmd)
     ld.add_action(declare_use_ground_truth_odom_cmd)
     ld.add_action(declare_navigation_mode_cmd)
+    ld.add_action(declare_localization_mode_cmd)
     ld.add_action(declare_enable_legacy_terrain_cmd)
     ld.add_action(OpaqueFunction(function=_validate_localization_inputs))
 

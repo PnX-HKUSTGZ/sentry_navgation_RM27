@@ -52,7 +52,7 @@ target_link_libraries(rm27_pointlio_adapter PUBLIC rm27_backend_core)
 ament_target_dependencies(rm27_pointlio_adapter PUBLIC rm27_localization_interfaces sensor_msgs)
 # 匹配算法位于 relocalization_manager，后端保留图提交和异步调度。
 add_library(rm27_map_localization STATIC src/map_localizer.cpp src/loop_closer.cpp
-  src/localization_controller.cpp src/motion_recovery.cpp)
+  src/localization_controller.cpp src/motion_recovery.cpp src/loop_anchor.cpp)
 target_link_libraries(rm27_map_localization PUBLIC rm27_backend_core)
 add_executable(rm27_backend_node apps/backend_node.cpp)
 target_link_libraries(rm27_backend_node rm27_pointlio_adapter rm27_map_localization)
@@ -81,6 +81,8 @@ if(BUILD_TESTING)
   target_link_libraries(test_prior_map rm27_map_localization)
   ament_add_gtest(test_loop test/test_loop.cpp TIMEOUT 300)
   target_link_libraries(test_loop rm27_map_localization)
+  ament_add_gtest(test_loop_anchor test/test_loop_anchor.cpp)
+  target_link_libraries(test_loop_anchor rm27_map_localization)
 endif()
 
 install(FILES README.md VALIDATION.md DESTINATION share/${PROJECT_NAME})

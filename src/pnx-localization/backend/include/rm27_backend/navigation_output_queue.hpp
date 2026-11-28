@@ -66,11 +66,15 @@ public:
                           std::int64_t watermark, Publish publish) {
     while (!samples_.empty()) {
       const auto &front = samples_.front();
-      if (front.frame.stamp_ns > watermark &&
-          fresh(front.received, front.frame.stamp_ns, now, latest_stamp))
+      const bool superseded = front.frame.stamp_ns <= watermark;
+      const bool stale =
+          !fresh(front.received, front.frame.stamp_ns, now, latest_stamp);
+      if (!superseded && !stale)
         break;
       samples_.pop_front();
-      ++expired_;
+      // 冻结/预览已覆盖的时间不算 TF 等待超时，避免正常水位推进触发故障告警。
+      if (!superseded)
+        ++expired_;
     }
     for (std::size_t i = samples_.size(); i > 0; --i) {
       const auto &sample = samples_[i - 1];

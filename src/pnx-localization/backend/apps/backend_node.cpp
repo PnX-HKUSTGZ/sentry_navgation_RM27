@@ -1,6 +1,7 @@
 #include "rm27_backend/cloud_store.hpp"
 #include "rm27_backend/keyframe_manager.hpp"
 #include "rm27_backend/localization_controller.hpp"
+#include "rm27_backend/loop_anchor.hpp"
 #include "rm27_backend/loop_closer.hpp"
 #include "rm27_backend/navigation_output_queue.hpp"
 #include "rm27_backend/pointlio_adapter.hpp"
@@ -343,8 +344,31 @@ public:
     if (!std::isfinite(reset_timeout_) || reset_timeout_ <= 0)
       throw std::invalid_argument("invalid reset timeout");
 
-    if (publish_tf_ && !map_enabled)
-      throw std::invalid_argument("navigation TF requires prior_map mode");
+    // 回环导航（方案 A）：出生位姿把首段图建在 map 系，回环只抑制漂移；没有出生锚不能授予导航 TF。
+    const bool loop_anchor_enabled = loop_enabled && startup_pose_enabled_;
+    if (publish_tf_ && !map_enabled && !loop_anchor_enabled)
+      throw std::invalid_argument(
+          "navigation TF requires prior_map mode, or loop mode with "
+          "startup_pose.enabled=true");
+    LoopAnchorConfig anchor_config;
+    anchor_config.translation_std = declare_parameter(
+        "loop.anchor.translation_std", anchor_config.translation_std);
+    anchor_config.rotation_std =
+        declare_parameter("loop.anchor.rotation_std_deg", 1.) * M_PI / 180.;
+    anchor_config.max_startup_offset = declare_parameter(
+        "loop.anchor.max_startup_offset", anchor_config.max_startup_offset);
+    anchor_config.jump_translation = declare_parameter(
+        "loop.anchor.jump_translation", anchor_config.jump_translation);
+    anchor_config.jump_rotation =
+        declare_parameter("loop.anchor.jump_rotation_deg", 10.) * M_PI / 180.;
+    anchor_config.reset_max_speed = declare_parameter(
+        "loop.anchor.reset_max_speed", anchor_config.reset_max_speed);
+    anchor_config.reset_max_angular_speed =
+        declare_parameter("loop.anchor.reset_max_angular_speed_deg", 5.) * M_PI / 180.;
+    anchor_config.reset_max_offset = declare_parameter(
+        "loop.anchor.reset_max_offset", anchor_config.reset_max_offset);
+    anchor_config.reset_max_gap = declare_parameter(
+        "loop.anchor.reset_max_gap", anchor_config.reset_max_gap);
     const auto threads = positive("graph.num_threads", 2);
     const auto depth = positive("input.queue_depth", 3);
     if (depth > 32 || g.max_states > 5000 || a.max_input_points > 1000000 ||
@@ -369,6 +393,26 @@ public:
     store_ = std::make_unique<CloudStore>(s);
     if (loop_enabled)
       loop_ = std::make_unique<LoopCloser>(loop, sc, lm);
+    if (loop_anchor_enabled) {
+      loop_anchor_ = std::make_unique<LoopAnchor>(anchor_config);
+      loop_anchor_->setStartup(startup_map_base_);
+      // ROG 车辆层需要 map 系固定背景；只读地图包 map.pcd，不加载恢复视点、不核对导航栅格。
+      if (!map_file.empty()) {
+        try {
+          loop_background_ =
+              loadBundleBackground(bundle_, map_file, poseFromVector(map_transform));
+        } catch (const std::exception &e) {
+          loop_background_error_ = std::string("loop background unavailable: ") +
+                                   e.what() +
+                                   "; run tools/mapping/refresh_relocalization_bundle.py";
+          RCLCPP_ERROR(get_logger(), "%s", loop_background_error_.c_str());
+        }
+      } else if (publish_tf_) {
+        loop_background_error_ =
+            "loop navigation requires prior_map.file for the ROG background";
+        RCLCPP_ERROR(get_logger(), "%s", loop_background_error_.c_str());
+      }
+    }
     tf_buffer_ = std::make_unique<tf2_ros::Buffer>(get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
     if (publish_tf_)
@@ -455,7 +499,7 @@ public:
                 "iSAM2 backend ready; constraint=%s, prior_map=%s, output=%s; "
                 "archive=%s",
                 constraint_mode_.c_str(),
-                map_enabled ? map_file.c_str() : "disabled",
+                map_enabled || loop_anchor_ ? map_file.c_str() : "disabled",
                 output_frame_.c_str(),
                 s.directory.empty() ? "disabled" : s.directory.c_str());
   }
@@ -481,9 +525,25 @@ private:
   }
   /// 地图已准备好才允许配准提交；加载失败保持未定位，导航许可关闭。
   bool mapMode() const { return localizer_ && localizer_->ready(); }
+  /// 回环导航模式下当前图段是否由出生/连续/人工锚建在 map 系。
+  bool loopAnchored() const {
+    // 导航输出还要求 ROG 背景已加载；独立旁路运行只需坐标锚定即可标注 map 系。
+    return loop_anchor_ && (loop_background_ || !publish_tf_) && manager_->latest() &&
+           loop_anchor_->anchored(manager_->segment());
+  }
+  /// 是否存在可授予导航输出的定位来源（先验地图或回环锚）。
+  bool navigationSource() const { return localizer_ || loop_anchor_; }
+  /// 统一的“已在 map 系锚定”判断。
+  bool outputAnchored() const {
+    return localizer_ ? localizer_->anchored() : loopAnchored();
+  }
+  /// 统一的可信状态：先验地图走五状态机，回环导航要求当前段已锚定。
+  bool stateTrusted() const {
+    return localizer_ ? localizer_->state().trusted() : loopAnchored();
+  }
   /// 当前输出坐标系：已锚定时为 map，否则为带段号的局部图坐标系。
   std::string graphFrame() const {
-    if (mapMode() && localizer_->anchored())
+    if ((mapMode() && localizer_->anchored()) || loopAnchored())
       return map_frame_;
     return output_frame_ + "_s" + std::to_string(manager_->segment());
   }
@@ -588,6 +648,10 @@ private:
   }
   /// RViz 初值立即撤销可信许可并显示候选；原始时间戳保留到实际配准初值的转换。
   void initialPose(const geometry_msgs::msg::PoseWithCovarianceStamped &m) {
+    if (loop_anchor_) {
+      loopInitialPose(m);
+      return;
+    }
     if (!localizer_ || !latest_frame_ || m.header.frame_id != map_frame_) {
       RCLCPP_WARN(
           get_logger(),
@@ -637,6 +701,103 @@ private:
     publishRecoveryMarkers();
     clearNavigationMaps();
     processPendingHint();
+  }
+  /// 回环导航的人工位姿：无地图可验证，按原始时刻 TF 换算为 map←world 后重锚新段。
+  void loopInitialPose(const geometry_msgs::msg::PoseWithCovarianceStamped &m) {
+    const auto stamp =
+        rclcpp::Time(m.header.stamp, get_clock()->get_clock_type());
+    const auto &q = m.pose.pose.orientation;
+    const Eigen::Quaterniond rotation(q.w, q.x, q.y, q.z);
+    if (!latest_frame_ || m.header.frame_id != map_frame_ ||
+        stamp.nanoseconds() <= 0 ||
+        std::abs((stamp - rclcpp::Time(latest_frame_->stamp_ns,
+                                       get_clock()->get_clock_type()))
+                     .seconds()) > .5 ||
+        !rotation.coeffs().allFinite() ||
+        std::abs(rotation.norm() - 1.) > 1e-3) {
+      RCLCPP_WARN(get_logger(),
+                  "Initial pose rejected: map frame and current source time required");
+      return;
+    }
+    loop_hint_ = m;
+    loop_hint_received_ = std::chrono::steady_clock::now();
+    clearPendingNavigation();
+    cancelNavigation();
+    clearNavigationMaps();
+    processLoopHint();
+    publishStatus();
+  }
+  /// 同刻 world←base 到齐后提交人工锚并断开当前段；新段首帧以该锚建在 map 系。
+  void processLoopHint() {
+    if (!loop_hint_ || !loop_anchor_ || !latest_frame_)
+      return;
+    const auto &m = *loop_hint_;
+    const auto stamp =
+        rclcpp::Time(m.header.stamp, get_clock()->get_clock_type());
+    try {
+      const Pose world_base(tf2::transformToEigen(tf_buffer_->lookupTransform(
+          sensor_world_frame_, base_frame_, stamp)));
+      const auto world_imu = frontendPoseAt(stamp.nanoseconds());
+      if (!world_imu)
+        throw tf2::TransformException("source-time frontend pose unavailable");
+      const auto &q = m.pose.pose.orientation;
+      Pose map_base = Pose::Identity();
+      map_base.linear() =
+          Eigen::Quaterniond(q.w, q.x, q.y, q.z).normalized().toRotationMatrix();
+      map_base.translation() << m.pose.pose.position.x, m.pose.pose.position.y,
+          m.pose.pose.position.z;
+      loop_anchor_->manual(latest_frame_->identity,
+                           map_base * world_base.inverse());
+      loop_hint_.reset();
+      manager_->breakSegment();
+      loop_->syncSegment(manager_->segment());
+      last_trusted_base_.reset();
+      clearPendingNavigation();
+      RCLCPP_WARN(get_logger(),
+                  "Loop navigation re-anchored by /initialpose (not map-verified)");
+    } catch (const tf2::TransformException &e) {
+      if (std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                        loop_hint_received_)
+              .count() > manual_tf_timeout_) {
+        RCLCPP_WARN(get_logger(), "Initial pose dropped: %s", e.what());
+        loop_hint_.reset();
+      }
+    }
+  }
+  /// 前端身份变化时，用旧身份最后约 0.5 s 的原始里程计判断重置前是否静止（含原地旋转）。
+  /// 静止才登记暖重置锚；新身份首帧的静止与位移检查由 LoopAnchor 完成。
+  void noteLoopFrontendReset() {
+    const Frame &last = odom_history_.back();
+    if (!last_trusted_base_ || !last_output_frame_ ||
+        last_output_frame_->identity != last.identity) {
+      return;
+    }
+    const Frame *earlier = &last;
+    for (auto it = odom_history_.rbegin(); it != odom_history_.rend(); ++it) {
+      if (it->identity != last.identity)
+        break;
+      earlier = &*it;
+      if ((last.stamp_ns - it->stamp_ns) * 1e-9 >= .5)
+        break;
+    }
+    const double dt = (last.stamp_ns - earlier->stamp_ns) * 1e-9;
+    const Pose delta = earlier->odom.inverse() * last.odom;
+    // 少于两帧无法估计运动，按“未证明静止”处理。
+    const double speed = dt > 0 ? std::max(delta.translation().norm() / dt,
+                                           last.body_velocity.norm())
+                                : std::numeric_limits<double>::infinity();
+    const double angular = dt > 0 ? angle(delta) / dt
+                                  : std::numeric_limits<double>::infinity();
+    loop_anchor_->frontendReset(last.identity, *last_trusted_base_, last.stamp_ns,
+                                speed, angular);
+    RCLCPP_WARN(get_logger(), "Frontend identity changed in loop navigation: %s",
+                loop_anchor_->reason().c_str());
+  }
+  /// 图异常断段前记录连续锚；前端身份不变时世界系连续，可沿用最后可信 map←world。
+  void rememberLoopContinuity() {
+    if (loop_anchor_ && last_map_world_ && latest_frame_ &&
+        last_map_world_->first == latest_frame_->identity)
+      loop_anchor_->continuity(last_map_world_->first, last_map_world_->second);
   }
   /// 同刻 TF 到齐后安装提示并立即启动快速配准，避免重复清空扫描或重建代次。
   void processPendingHint() {
@@ -741,8 +902,9 @@ private:
   }
   /// 独立墙钟维护确保前端断流仍能及时撤销可信输出，不伪造新的传感器时间。
   void maintain() {
-    if (localizer_ && localizer_->ready() && !background_published_) {
-      const auto cloud = localizer_->background();
+    if (!background_published_ &&
+        ((localizer_ && localizer_->ready()) || loop_background_)) {
+      const auto cloud = localizer_ ? localizer_->background() : loop_background_;
       if (cloud) {
         sensor_msgs::msg::PointCloud2 message;
         message.header.frame_id = map_frame_;
@@ -765,6 +927,7 @@ private:
       }
     }
     processPendingHint();
+    processLoopHint();
     if (manual_active_) {
       const double elapsed =
           std::chrono::duration<double>(std::chrono::steady_clock::now() -
@@ -816,7 +979,7 @@ private:
       if (auto_reset_)
         requestReset("admitted-frame timeout");
     }
-    if (localizer_ && (!localizer_->state().trusted() || reset_pending_)) {
+    if (navigationSource() && (!stateTrusted() || reset_pending_)) {
       clearPendingNavigation();
       if (latest_frame_ && (last_output_pose_ || preview_base_))
         publishNavigation(*latest_frame_,
@@ -830,18 +993,21 @@ private:
   /// 队列身份同时约束前端坐标、图段和定位状态机代次。
   NavigationOutputQueue<nav_msgs::msg::Odometry>::Context navigationContext() const {
     return {latest_frame_->identity, manager_->segment(),
-            localizer_ ? localizer_->state().generation() : 0};
+            localizer_ ? localizer_->state().generation()
+                       : (loop_anchor_ ? loop_anchor_->generation() : 0)};
   }
   void clearPendingNavigation() {
     pending_navigation_.clear();
+    navigation_tf_wait_failed_ = false;
+    navigation_tf_error_.clear();
     tf_trusted_ = false;
     if (navigation_retry_)
       navigation_retry_->cancel();
   }
   /// 发布的是同刻估计，后到的最新原子帧不要求把这条输出冒充为最新时刻。
   bool navigationOutputTrusted() const {
-    if (reset_pending_ || manual_active_ || !latest_frame_ || !localizer_ ||
-        !localizer_->anchored() || !localizer_->state().trusted() ||
+    if (reset_pending_ || manual_active_ || !latest_frame_ || !navigationSource() ||
+        !outputAnchored() || !stateTrusted() ||
         !last_output_context_ || !last_output_frame_ ||
         !(*last_output_context_ == navigationContext()) ||
         !pending_navigation_.fresh(last_output_received_, last_output_stamp_,
@@ -880,29 +1046,55 @@ private:
       alignment_pub_->publish(alignment);
       last_reason_ = f.degraded ? "degraded odometry; map anchored"
                                 : localizer_->reason();
+    } else if (loopAnchored()) {
+      last_map_world_ = std::make_pair(f.identity, Pose(estimated * f.odom.inverse()));
+      last_reason_ = loop_anchor_->reason();
     } else {
       last_reason_ = f.degraded ? "degraded odometry"
                                 : "odometry only; globally unanchored";
     }
   }
   void flushNavigationOutputs() {
-    if (!publish_tf_ || !latest_frame_ || !localizer_ || reset_pending_ ||
-        !localizer_->state().trusted()) {
+    if (!publish_tf_ || !latest_frame_ || !navigationSource() || reset_pending_ ||
+        !stateTrusted()) {
       clearPendingNavigation();
       return;
     }
     pending_navigation_.synchronize(navigationContext());
-    pending_navigation_.publishNewestReady(
+    const auto expired_before = pending_navigation_.expired();
+    const bool published = pending_navigation_.publishNewestReady(
         std::chrono::steady_clock::now(), latest_frame_->stamp_ns,
         last_tf_stamp_, [this](const auto &sample) {
           if (sample.frame.stamp_ns > now().nanoseconds())
             return false;
-          if (!publishNavigation(sample.frame, sample.estimate))
+          if (!publishNavigation(sample.frame, sample.estimate, true))
             return false;
           publishEstimate(sample.frame, sample.estimate, sample.payload,
                           sample.received);
+          navigation_tf_wait_ms_ = std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - sample.received).count();
+          navigation_tf_wait_ms_max_ =
+              std::max(navigation_tf_wait_ms_max_, navigation_tf_wait_ms_);
           return true;
         });
+    if (pending_navigation_.expired() > expired_before) {
+      navigation_tf_wait_failed_ = true;
+      // 仿真暂停也必须报告墙钟超时，不能被停住的 ROS 时钟节流吞掉。
+      RCLCPP_WARN_THROTTLE(
+          get_logger(), navigation_log_clock_, 2000,
+          "Navigation TF wait expired: dropped=%zu total=%llu pending=%zu; %s",
+          static_cast<std::size_t>(pending_navigation_.expired() - expired_before),
+          static_cast<unsigned long long>(pending_navigation_.expired()),
+          pending_navigation_.size(), navigation_tf_error_.c_str());
+    }
+    if (published) {
+      if (navigation_tf_wait_failed_)
+        RCLCPP_INFO(get_logger(),
+                    "Navigation TF recovered at %.6f; wait=%.1f ms",
+                    last_output_stamp_ * 1e-9, navigation_tf_wait_ms_);
+      navigation_tf_wait_failed_ = false;
+      navigation_tf_error_.clear();
+    }
     if (!pending_navigation_.size())
       navigation_retry_->cancel();
   }
@@ -918,16 +1110,29 @@ private:
     if (publish_tf_ && tf_current_ && last_tf_stamp_ > 0)
       m.pose_stamp =
           rclcpp::Time(last_tf_stamp_, get_clock()->get_clock_type());
-    m.state = localizer_ ? localizer_->state().name()
-                         : (manager_->latest() ? "NORMAL" : "INITIALIZING");
-    m.reason = localizer_ ? localizer_->reason() : last_reason_;
-    m.generation =
-        localizer_ ? localizer_->state().generation() : manager_->segment();
+    if (localizer_) {
+      m.state = localizer_->state().name();
+      m.reason = localizer_->reason();
+      m.generation = localizer_->state().generation();
+    } else if (loop_anchor_) {
+      // 回环锚定只代表出生点坐标下的连续定位，原因文本明确标注未经地图验证。
+      m.state = !loop_background_error_.empty() ? "LOST"
+                : loopAnchored()                ? "NORMAL"
+                : loop_anchor_->everAnchored()  ? "LOST"
+                                                : "INITIALIZING";
+      m.reason = loop_background_error_.empty() ? loop_anchor_->reason()
+                                                : loop_background_error_;
+      m.generation = loop_anchor_->generation();
+    } else {
+      m.state = manager_->latest() ? "NORMAL" : "INITIALIZING";
+      m.reason = last_reason_;
+      m.generation = manager_->segment();
+    }
     m.segment = manager_->segment();
-    m.map_ready = localizer_ && localizer_->ready();
+    m.map_ready = (localizer_ && localizer_->ready()) || bool(loop_background_);
     m.global_trusted = navigationOutputTrusted();
     m.tf_published = publish_tf_ && tf_current_ && last_tf_stamp_ > 0;
-    m.frozen = localizer_ && !localizer_->state().trusted() &&
+    m.frozen = navigationSource() && !stateTrusted() &&
                (last_trusted_base_.has_value() || preview_base_.has_value());
     if (latest_frame_) {
       m.instance_id = latest_frame_->identity.instance;
@@ -950,37 +1155,47 @@ private:
   }
   /// 用同刻 world←odom 与 IMU 位姿建立导航
   /// TF；恢复冻结采用底盘参考点而非活动雷达。
-  bool publishNavigation(const Frame &f, const Pose &estimated) {
+  bool publishNavigation(const Frame &f, const Pose &estimated,
+                         bool defer_missing_tf = false) {
     // 尚未到齐的新帧不作废同代已发布的一致输出；可信状态另验原始时间和年龄。
     // 不可信阶段仍可发布冻结 TF，但不能继承正常输出许可。
-    if (!localizer_ || !localizer_->state().trusted())
+    if (!navigationSource() || !stateTrusted())
       tf_trusted_ = false;
-    if (!publish_tf_ || !localizer_ ||
-        (!localizer_->anchored() && !last_trusted_base_ && !preview_base_))
+    if (!publish_tf_ || !navigationSource() ||
+        (!outputAnchored() && !last_trusted_base_ && !preview_base_))
       return !publish_tf_;
     if (f.stamp_ns < last_tf_stamp_)
       return false;
     try {
       const auto stamp =
           rclcpp::Time(f.stamp_ns, get_clock()->get_clock_type());
+      // 原子帧比跨两个节点生成的底盘 TF 先到是正常情况。队列路径只查询
+      // 已就绪的同刻 TF，既不抛外推异常，也不阻塞当前帧/维护回调。
+      if (defer_missing_tf &&
+          (!tf_buffer_->canTransform(sensor_world_frame_, odom_frame_, stamp,
+                                     rclcpp::Duration::from_seconds(0),
+                                     &navigation_tf_error_) ||
+           !tf_buffer_->canTransform(odom_frame_, base_frame_, stamp,
+                                     rclcpp::Duration::from_seconds(0),
+                                     &navigation_tf_error_)))
+        return false;
       const Pose world_odom(tf2::transformToEigen(tf_buffer_->lookupTransform(
           sensor_world_frame_, odom_frame_, stamp)));
       const Pose odom_base(tf2::transformToEigen(
           tf_buffer_->lookupTransform(odom_frame_, base_frame_, stamp)));
       cached_odom_base_ = odom_base;
-      if (preview_base_ && !localizer_->state().trusted()) {
+      if (preview_base_ && !stateTrusted()) {
         publishPreview(odom_base, f.stamp_ns);
         return tf_current_;
       }
       // 预览使用更晚的独立时间点，不覆盖已提交的历史 TF。
       // 新的可信输出必须在它之后，避免旧时间的结果被预览挡在 TF 缓存中。
-      if (manual_active_ && localizer_->state().trusted() &&
-          f.stamp_ns <= last_tf_stamp_)
+      if (manual_active_ && stateTrusted() && f.stamp_ns <= last_tf_stamp_)
         return false;
-      if (manual_active_ && localizer_->state().trusted())
+      if (manual_active_ && stateTrusted())
         completeManual();
       Pose map_odom = estimated * f.odom.inverse() * world_odom;
-      if (localizer_->state().trusted()) {
+      if (stateTrusted()) {
         last_trusted_base_ = map_odom * odom_base;
         if (manual_pose_ && !manual_active_ && !manual_failed_)
           manual_pose_ = last_trusted_base_;
@@ -994,10 +1209,15 @@ private:
       transform.child_frame_id = odom_frame_;
       tf_broadcaster_->sendTransform(transform);
       tf_current_ = true;
-      tf_trusted_ = localizer_->state().trusted() && !manual_active_;
+      tf_trusted_ = stateTrusted() && !manual_active_;
       last_tf_stamp_ = f.stamp_ns;
       return true;
     } catch (const tf2::TransformException &e) {
+      if (defer_missing_tf) {
+        // TF 缓存可能在就绪检查后因时钟回退而清空，仍交给有界队列重试。
+        navigation_tf_error_ = e.what();
+        return false;
+      }
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
                            "Navigation TF pending at %.6f: %s",
                            f.stamp_ns * 1e-9, e.what());
@@ -1068,6 +1288,8 @@ private:
         reset_pending_ = false;
       if (!odom_history_.empty() &&
           odom_history_.back().identity != f.identity) {
+        if (loop_anchor_)
+          noteLoopFrontendReset();
         odom_history_.clear();
         pending_hint_.reset();
         preview_base_.reset();
@@ -1132,6 +1354,9 @@ private:
       }
       // 提交后台已验证的回环；图异常时断段并清空回环库。
       if (loop_) {
+        const std::optional<Pose> before_loop =
+            manager_->latest() ? std::optional<Pose>(manager_->latest()->estimate)
+                               : std::nullopt;
         const auto outcome = loop_->apply(*manager_);
         for (const auto &r : loop_->takeAccepted()) {
           // 单行记录便于离线按时间戳与真值比对回环测量误差。
@@ -1147,12 +1372,18 @@ private:
                       r.overlap);
         }
         if (outcome.graph_failure) {
+          rememberLoopContinuity();
           manager_->breakSegment();
           loop_->syncSegment(manager_->segment());
           ++graph_failures_;
         } else if (outcome.accepted && manager_->latest()) {
           last_covariance_ =
               manager_->graph().covariance(manager_->latest()->id);
+          if (loop_anchor_ && before_loop &&
+              loop_anchor_->correction(*before_loop, manager_->latest()->estimate)) {
+            clearPendingNavigation();
+            RCLCPP_WARN(get_logger(), "%s", loop_anchor_->reason().c_str());
+          }
         }
       }
       if (reset_pending_) {
@@ -1173,6 +1404,29 @@ private:
           return;
         }
       }
+      // 回环导航：新段首帧必须带 map 系锚；无锚时不建图，保持冻结输出并等待人工位姿。
+      if (loop_anchor_ && !manager_->latest() && manager_->shouldCreate(f)) {
+        std::optional<Pose> world_base;
+        if (loop_anchor_->needsWorldBase()) {
+          try {
+            world_base = Pose(tf2::transformToEigen(tf_buffer_->lookupTransform(
+                sensor_world_frame_, base_frame_,
+                rclcpp::Time(f.stamp_ns, get_clock()->get_clock_type()))));
+          } catch (const tf2::TransformException &e) {
+            RCLCPP_DEBUG(get_logger(), "Waiting for startup base TF: %s", e.what());
+          }
+        }
+        recovery_prior = loop_anchor_->firstPrior(f, world_base);
+        if (!recovery_prior) {
+          if (last_trusted_base_)
+            publishNavigation(f, last_output_pose_.value_or(Pose::Identity()));
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "%s",
+                               loop_anchor_->reason().c_str());
+          publishStatus();
+          finishTiming(start);
+          return;
+        }
+      }
       if (manager_->shouldCreate(f)) {
         auto cloud = local_cloud ? local_cloud : adapter_->cloud(m, f);
         const auto prior = recovery_prior;
@@ -1182,7 +1436,12 @@ private:
           k = manager_->commit(f, prior);
           if (prior && localizer_)
             localizer_->confirmAnchor();
+          if (prior && loop_anchor_) {
+            loop_anchor_->committed(manager_->segment());
+            RCLCPP_INFO(get_logger(), "%s", loop_anchor_->reason().c_str());
+          }
         } catch (...) {
+          rememberLoopContinuity();
           manager_->breakSegment();
           if (localizer_)
             localizer_->resetSegment();
@@ -1247,7 +1506,16 @@ private:
         }
         if (publish_tf_) {
           pending_navigation_.synchronize(navigationContext());
+          const auto overflow_before = pending_navigation_.overflow();
           pending_navigation_.push(f, estimated, out, *last_receive_);
+          if (pending_navigation_.overflow() > overflow_before) {
+            navigation_tf_wait_failed_ = true;
+            RCLCPP_WARN_THROTTLE(
+                get_logger(), navigation_log_clock_, 2000,
+                "Navigation TF queue overflow: total=%llu; %s",
+                static_cast<unsigned long long>(pending_navigation_.overflow()),
+                navigation_tf_error_.c_str());
+          }
           flushNavigationOutputs();
           if (pending_navigation_.size() && navigation_retry_->is_canceled())
             navigation_retry_->reset();
@@ -1280,8 +1548,11 @@ private:
     diagnostic_msgs::msg::DiagnosticStatus s;
     s.name = "rm27_backend";
     s.hardware_id = "point_lio";
-    s.level = (graph_failures_ || store_->stats().errors) ? 2 : 0;
-    s.message = last_reason_;
+    s.level = (graph_failures_ || store_->stats().errors)
+                  ? 2 : (navigation_tf_wait_failed_ ? 1 : 0);
+    s.message = navigation_tf_wait_failed_
+                    ? "navigation TF wait failed: " + navigation_tf_error_
+                    : last_reason_;
     /// 将任意可流式输出的统计值转换为诊断键值项。
     auto put = [&](const char *key, const auto &value) {
       diagnostic_msgs::msg::KeyValue v;
@@ -1294,6 +1565,10 @@ private:
     put("navigation_tf_pending", pending_navigation_.size());
     put("navigation_tf_expired", pending_navigation_.expired());
     put("navigation_tf_overflow", pending_navigation_.overflow());
+    put("navigation_tf_wait_ms", navigation_tf_wait_ms_);
+    put("navigation_tf_wait_ms_max", navigation_tf_wait_ms_max_);
+    put("navigation_tf_wait_failed", navigation_tf_wait_failed_);
+    put("navigation_tf_error", navigation_tf_error_);
     put("navigation_output_stamp_ns", last_output_stamp_);
     put("navigation_output_wall_age", last_output_frame_
             ? std::chrono::duration<double>(std::chrono::steady_clock::now() -
@@ -1326,8 +1601,13 @@ private:
     put("archive_dropped", storage.dropped);
     put("archive_errors", storage.errors);
     put("archive_error", storage.last_error);
-    const bool anchored = mapMode() && localizer_->anchored();
+    const bool anchored = (mapMode() && localizer_->anchored()) || loopAnchored();
     put("global_anchor", anchored);
+    if (loop_anchor_) {
+      put("loop_anchor_generation", loop_anchor_->generation());
+      put("loop_anchor_reason", loop_anchor_->reason());
+      put("loop_background_points", loop_background_ ? loop_background_->size() : 0);
+    }
     put("output_frame", graphFrame());
     put("constraint_mode", constraint_mode_);
     if (loop_) {
@@ -1434,6 +1714,10 @@ private:
   std::optional<Pose> last_trusted_base_, last_output_pose_;
   using NavigationQueue = NavigationOutputQueue<nav_msgs::msg::Odometry>;
   NavigationQueue pending_navigation_;
+  rclcpp::Clock navigation_log_clock_{RCL_STEADY_TIME};
+  bool navigation_tf_wait_failed_ = false;
+  std::string navigation_tf_error_;
+  double navigation_tf_wait_ms_ = 0., navigation_tf_wait_ms_max_ = 0.;
   std::optional<NavigationQueue::Context> last_output_context_;
   std::optional<Frame> last_output_frame_;
   std::chrono::steady_clock::time_point last_output_received_;
@@ -1453,6 +1737,12 @@ private:
   double source_max_distance_ = 1.5;
   std::unique_ptr<LocalizationController> localizer_;
   std::unique_ptr<LoopCloser> loop_;
+  std::unique_ptr<LoopAnchor> loop_anchor_;
+  Cloud::ConstPtr loop_background_;
+  std::string loop_background_error_;
+  std::optional<std::pair<Identity, Pose>> last_map_world_;
+  std::optional<geometry_msgs::msg::PoseWithCovarianceStamped> loop_hint_;
+  std::chrono::steady_clock::time_point loop_hint_received_;
   std::string constraint_mode_;
   std::unique_ptr<tf2_ros::Buffer> tf_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;

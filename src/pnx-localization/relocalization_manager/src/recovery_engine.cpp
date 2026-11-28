@@ -354,4 +354,40 @@ RecoveryEstimate RecoveryEngine::recover(
   out.reason = "scan context + point-to-plane: " + evidence.str();
   return out;
 }
+/// 背景云与 RecoveryEngine::background() 同源同精度，但跳过视点与描述子构建。
+Cloud::Ptr loadBundleBackground(
+  const std::string & bundle, const std::string & source_pcd, const Pose & alignment)
+{
+  const std::filesystem::path root(bundle);
+  if (!std::filesystem::is_regular_file(root / "manifest.yaml"))
+    throw std::runtime_error("missing bundle manifest: " + (root / "manifest.yaml").string());
+  const auto manifest = YAML::LoadFile((root / "manifest.yaml").string());
+  if (
+    manifest["format"].as<std::string>() != "rm27_reference_map_v1" ||
+    manifest["frame"].as<std::string>() != "map")
+    throw std::runtime_error("unsupported bundle format/frame");
+  if (!source_pcd.empty())
+    verifyDigest(source_pcd, manifest["source_pcd_sha256"].as<std::string>());
+  const Pose recorded = poseFromVector(manifest["map_from_pcd"].as<std::vector<double>>());
+  if (!recorded.matrix().isApprox(alignment.matrix(), 1e-7))
+    throw std::runtime_error("bundle and runtime map_from_pcd differ");
+  const auto path = member(root, manifest["map"].as<std::string>());
+  verifyDigest(path, manifest["map_sha256"].as<std::string>());
+  pcl::PointCloud<pcl::PointXYZ> map;
+  if (pcl::io::loadPCDFile(path.string(), map) != 0 || map.size() > 10000000)
+    throw std::runtime_error("invalid bundle map");
+  auto cloud = std::make_shared<Cloud>();
+  cloud->reserve(map.size());
+  for (const auto & p : map)
+    if (std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z)) {
+      pcl::PointXYZI q;
+      q.x = p.x;
+      q.y = p.y;
+      q.z = p.z;
+      q.intensity = 0;
+      cloud->push_back(q);
+    }
+  if (cloud->size() < 100) throw std::runtime_error("bundle map has too few points");
+  return cloud;
+}
 }  // namespace rm27_backend

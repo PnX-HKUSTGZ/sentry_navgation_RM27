@@ -18,7 +18,7 @@ Point-LIO 原子帧适配、关键帧与点云、里程计/地图/回环因子�
 | constraint.mode | 约束 | 图与输出 |
 |---|---|---|
 | prior_map | 里程计、先验地图配准、独立恢复锚 | 固定窗口；锚定后 map 系；可接管 TF |
-| loop | 里程计、SC 历史回环 | 历史图有节点上限；局部段坐标；不发布导航 TF |
+| loop | 里程计、SC 历史回环；导航时加出生/连续/人工锚 | 历史图有节点上限；未锚定时为局部段坐标；`startup_pose.enabled=true` 时首段建在 map 系并可接管 TF（未经地图验证） |
 | odometry | 里程计链 | 固定窗口；局部段坐标；基线调试 |
 
 先验地图与运行时回环保持互斥。回环保留既有 GICP 和 PCM/NIS；新地图跟踪、恢复使用鲁棒点到面优化。
@@ -71,7 +71,8 @@ python3 tools/mapping/prepare_relocalization_map.py \
 可疑/丢失冻结最后可信底盘位姿；状态明确不可信。TF 查询稍滞后时由维护定时器重试，不改用最新 TF 冒充源时刻。
 导航最终速度出口检查定位状态和时间；恢复后要求新规划路径，不重放旧速度。
 
-普通 Point-LIO 导航 launch 强制 prior_map 与后端 TF；不再启动旧管理器节点。独立 backend.launch.py 按 backend.yaml 运行。
+普通 Point-LIO 导航 launch 由 `localization_mode` 选择 `prior_map` 或 `loop`（默认 `auto` 读参数文件 `constraint.mode`），两者都由后端发布 TF；不再启动旧管理器节点。独立 backend.launch.py 按 backend.yaml 运行。
+loop 导航由 `LoopAnchor` 决定新段首帧的 map 系先验：出生位姿只在首个 epoch、前端移动不超过 `loop.anchor.max_startup_offset` 时用一次；同身份图异常沿用最后可信 map←world；前端重置/重启时若重置前后均静止（`loop.anchor.reset_*`），按车未移动用最后可信 map←base 续接（参照 z-localization 暖重置）；其余断段转 LOST，等待 `/initialpose`。ROG 背景由 `loadBundleBackground` 只读地图包 map.pcd，核对源 PCD 与 map_from_pcd，不核对栅格。契约脚本：`tools/stimulation/verify_rm27_loop_navigation_contract.py`。
 GT 和 SLAM 模式保留原 TF 所有者，定位速度门由 launch 关闭。
 参数位置：`launch_bringup/config/{reality,simulation}/{nav2_params,minco_params}.yaml`，每项带中文注释。
 
@@ -170,6 +171,16 @@ SUSPECT 与 LOST 下，若前端仍健康且同一 instance/epoch，恢复中心
 诊断增加 `navigation_tf_pending`、`navigation_tf_expired`、`navigation_tf_overflow`、
 `navigation_output_stamp_ns`、`navigation_output_wall_age`，用于区分短暂等待与持续积压。
 
+同刻 TF 尚未到齐时先做非阻塞就绪检查，正常队列重试不打印 WARN。超过上述年龄
+上限而淘汰帧时报告 `Navigation TF wait expired`，队列容量不足时报告
+`Navigation TF queue overflow`；使用单调墙钟节流，ROS 仿真时间暂停也能告警。
+等待故障后的首次成功发布记录恢复事件。`navigation_tf_expired` 只统计年龄失效，
+不把冻结/预览时间水位覆盖的条目计为超时。
+`navigation_tf_wait_ms` / `navigation_tf_wait_ms_max` 记录成功输出从后端接纳原子帧
+到发布的墙钟耗时（包含图处理和 TF 等待，不能当作纯 TF 传输延迟）；
+`navigation_tf_wait_failed` / `navigation_tf_error` 记录等待故障与最近查询原因。
+等待故障未恢复时诊断至少为 WARN；正常短暂等待不改变已有的新鲜度与可信性门限。
+
 `loam_interface_node` 和 `sensor_scan_generation_node` 独立可执行程序各使用两个执行
 线程，将里程计与点云置于不同的互斥回调组。传感器扫描节点用独立订阅发布底盘反馈，
 同步器仅处理点云路径；LOAM 对齐变换用短锁复制快照，点云转换期间不持锁。
@@ -178,3 +189,8 @@ SUSPECT 与 LOST 下，若前端仍健康且同一 instance/epoch，恢复中心
 回归测试：`test_navigation_output_queue` 验证持续晚一帧、等待补发、资源/时间上限及
 代次隔离；`sensor_scan_generation/test_callback_isolation` 阻塞两个适配节点实际点云
 订阅所属回调组，验证底盘反馈仍能发布。它们不代表整机仿真实时率已经得到改善。
+
+`tools/stimulation/verify_rm27_backend_tf_contract.py --output <新目录>` 在独立
+`ROS_DOMAIN_ID` 下运行真实后端节点和合成输入，验证 30 帧 TF 延迟到达无误报、
+同刻输出、仿真时钟暂停下的墙钟超时与撤权、晚到 TF 不复活过期帧及新帧恢复。
+结果、合成地图及哈希、实际参数和进程日志均保存到该目录，不启动仿真或发送速度命令。
