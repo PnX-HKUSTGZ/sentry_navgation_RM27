@@ -140,6 +140,8 @@ source install/setup.bash   # 每个新终端启动前都要执行
 
 ## 4. 启动
 
+启动后看终端的 `[NAV]` 状态行。每次运行的归档目录由 `Navigation logs` 打印，定位、规划和停车原因的读法见[导航日志阅读指南](src/pnx-launch/launch_bringup/NAVIGATION_LOGS.md)。
+
 下列命令均假设已构建并加载工作区。单机器人保持默认空 namespace，**省略 `namespace` 参数**；非空值会被拒绝，多机器人入口不属于当前支持范围。
 
 ### 4.1 普通仿真

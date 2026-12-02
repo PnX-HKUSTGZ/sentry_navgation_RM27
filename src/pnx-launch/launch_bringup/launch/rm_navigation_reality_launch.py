@@ -15,6 +15,8 @@
 
 import os
 
+from launch_bringup_logging.session import begin_session, save_livox_parameters
+
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (
@@ -292,7 +294,9 @@ def generate_launch_description():
     ld.add_action(declare_enable_legacy_terrain_cmd)
 
     # Add the actions to launch all of the navigation nodes
+    ld.add_action(OpaqueFunction(function=begin_session, args=["reality"]))
     ld.add_action(OpaqueFunction(function=_validate_launch_contract))
+    ld.add_action(OpaqueFunction(function=save_livox_parameters, args=[configured_params]))
     ld.add_action(start_robot_state_publisher_cmd)
     ld.add_action(start_livox_ros_driver2_node)
     ld.add_action(bringup_cmd)

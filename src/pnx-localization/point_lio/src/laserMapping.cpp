@@ -4,6 +4,7 @@
 #include <cmath>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <malloc.h>
 #include <memory>
 #include <pcl/filters/voxel_grid.h>
@@ -35,7 +36,6 @@ using namespace std;
 
 const float MOV_THRESHOLD = 1.5f;
 
-string root_dir = ROOT_DIR;
 
 int time_log_counter = 0;
 
@@ -857,10 +857,21 @@ int main(int argc, char ** argv)
   Eigen::Matrix<double, 24, 24> Q_input = process_noise_cov_input();
   Eigen::Matrix<double, 30, 30> Q_output = process_noise_cov_output();
   /*** debug record ***/
-  FILE * fp;
-  string pos_log_dir = root_dir + "/Log/pos_log.txt";
-  fp = fopen(pos_log_dir.c_str(), "w");
-  open_file();
+  FILE * fp = nullptr;
+  if (runtime_pos_log) {
+    const char * run_dir = std::getenv("RM27_NAV_LOG_DIR");
+    std::string directory = std::string(run_dir ? run_dir : "/tmp") + "/point_lio-XXXXXX";
+    if (mkdtemp(directory.data())) {
+      fp = fopen((directory + "/pos_log.txt").c_str(), "w");
+      fout_out.open(directory + "/mat_out.txt");
+    }
+    if (!fp || !fout_out) {
+      RCLCPP_ERROR(LOGGER, "Cannot open Point-LIO debug logs in %s", directory.c_str());
+      runtime_pos_log = false;
+    } else {
+      RCLCPP_INFO(LOGGER, "Point-LIO debug logs: %s", directory.c_str());
+    }
+  }
 
   /*** ROS subscribe initialization ***/
   const bool reliable_lidar = nh->declare_parameter<bool>("common.reliable_lidar", false);
@@ -870,20 +881,43 @@ int main(int argc, char ** argv)
   if (reliable_lidar) {lidar_qos.keep_last(2).reliable();}
   RCLCPP_INFO(LOGGER, "LiDAR transport: %s, depth=%zu; IMU receive depth=%d",
     reliable_lidar ? "reliable" : "best_effort", lidar_qos.depth(), imu_receive_depth);
+  // These counters observe transport arrival before preprocessing or time correction.
+  using InputClock = std::chrono::steady_clock;
+  struct InputWindow {
+    uint64_t count = 0;
+    int64_t source_ns = 0;
+    InputClock::time_point received{};
+    void observe(const builtin_interfaces::msg::Time & stamp) {
+      ++count;
+      source_ns = rclcpp::Time(stamp).nanoseconds();
+      received = InputClock::now();
+    }
+  };
+  InputWindow lidar_input, imu_input;
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr sub_pcl_pc;
   rclcpp::Subscription<livox_ros_driver2::msg::CustomMsg>::SharedPtr sub_pcl_livox;
   if (p_pre->lidar_type == AVIA) {
     sub_pcl_livox = nh->create_subscription<livox_ros_driver2::msg::CustomMsg>(
       lid_topic, lidar_qos,
-      [](const livox_ros_driver2::msg::CustomMsg::SharedPtr msg) { livox_pcl_cbk(msg); });
+      [&](const livox_ros_driver2::msg::CustomMsg::SharedPtr msg) {
+        lidar_input.observe(msg->header.stamp);
+        livox_pcl_cbk(msg);
+      });
   } else {
     sub_pcl_pc = nh->create_subscription<sensor_msgs::msg::PointCloud2>(
       lid_topic, lidar_qos,
-      [](const sensor_msgs::msg::PointCloud2::SharedPtr msg) { standard_pcl_cbk(msg); });
+      [&](const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
+        lidar_input.observe(msg->header.stamp);
+        standard_pcl_cbk(msg);
+      });
   }
   auto sub_imu =
     nh->create_subscription<sensor_msgs::msg::Imu>(
-      imu_topic, rclcpp::SensorDataQoS().keep_last(imu_receive_depth), imu_cbk);
+      imu_topic, rclcpp::SensorDataQoS().keep_last(imu_receive_depth),
+      [&](sensor_msgs::msg::Imu::ConstSharedPtr msg) {
+        imu_input.observe(msg->header.stamp);
+        imu_cbk(msg);
+      });
   auto pub_laser_cloud_full_res =
     nh->create_publisher<sensor_msgs::msg::PointCloud2>("cloud_registered", 20);
   auto pub_laser_cloud_full_world = nh->create_publisher<sensor_msgs::msg::PointCloud2>(
@@ -898,6 +932,31 @@ int main(int argc, char ** argv)
   auto pub_path = nh->create_publisher<nav_msgs::msg::Path>("path", 20);
   auto pub_diagnostics =
     nh->create_publisher<diagnostic_msgs::msg::DiagnosticArray>("point_lio/diagnostics", 10);
+  auto pub_inputs = nh->create_publisher<diagnostic_msgs::msg::DiagnosticArray>(
+    "point_lio/input_diagnostics", 5);
+  auto window_start = InputClock::now();
+  auto input_timer = nh->create_wall_timer(std::chrono::seconds(1), [&] {
+    const auto end = InputClock::now();
+    const double window = std::chrono::duration<double>(end - window_start).count();
+    diagnostic_msgs::msg::DiagnosticArray out;
+    out.header.stamp = nh->now();
+    auto append = [&](const char * name, InputWindow & input) {
+      diagnostic_msgs::msg::DiagnosticStatus status;
+      status.name = name;
+      status.level = input.count ? status.OK : status.WARN;
+      const bool seen = input.received != InputClock::time_point{};
+      status.message = input.count ? "receiving" : (seen ? "no arrivals in window" : "waiting for first message");
+      status.values = {diagnosticValue("received", input.count), diagnosticValue("window_s", window),
+        diagnosticValue("receive_hz", input.count / window), diagnosticValue("source_ns", input.source_ns),
+        diagnosticValue("receive_age_s", seen ? std::chrono::duration<double>(end - input.received).count() : -1.)};
+      out.status.push_back(std::move(status));
+      input.count = 0;
+    };
+    append("point_lio/lidar_input", lidar_input);
+    if (imu_en) append("point_lio/imu_input", imu_input);
+    window_start = end;
+    pub_inputs->publish(out);
+  });
   rclcpp::Publisher<BackendFrame>::SharedPtr backend_frame_publisher;
   if (nh->declare_parameter<bool>("publish.backend_frame", true)) {
     if (publish_odometry_without_downsample) {
@@ -1167,7 +1226,7 @@ int main(int argc, char ** argv)
         }
       }
       if (feats_down_body->empty()) {
-        RCLCPP_WARN(LOGGER, "No point after downsampling, skip this scan!");
+        RCLCPP_WARN(LOGGER, "Skipping scan: no points after downsampling");
         continue;
       }
       /*** initialize the map ***/
@@ -1341,7 +1400,7 @@ int main(int argc, char ** argv)
             double t_update_start = omp_get_wtime();
 
             if (feats_down_size < 1) {
-              RCLCPP_WARN(LOGGER, "No point, skip this scan!\n");
+              RCLCPP_WARN(LOGGER, "Skipping output-filter update: no points");
               idx += time_seq[k];
               continue;
             }
@@ -1554,7 +1613,7 @@ int main(int argc, char ** argv)
             double t_update_start = omp_get_wtime();
 
             if (feats_down_size < 1) {
-              RCLCPP_WARN(LOGGER, "No point, skip this scan!\n");
+              RCLCPP_WARN(LOGGER, "Skipping input-filter update: no points");
 
               idx += time_seq[k];
               continue;
@@ -1801,6 +1860,6 @@ int main(int argc, char ** argv)
     pcd_writer.writeBinary(all_points_dir, *pcl_wait_save);
   }
   fout_out.close();
-  fout_imu_pbp.close();
+  if (fp) fclose(fp);
   return 0;
 }

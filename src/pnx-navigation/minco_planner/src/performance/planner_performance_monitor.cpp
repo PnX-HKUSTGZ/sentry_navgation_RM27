@@ -25,14 +25,15 @@ void PlannerPerformanceMonitor::configure(const PlannerPerformanceConfig & confi
     return;
   }
 
-  detailed_csv_.open(config_.detailed_csv_path, std::ios::out | std::ios::trunc);
+  // Reconfiguring the plugin in the same run must preserve earlier samples.
+  detailed_csv_.open(config_.detailed_csv_path, config_.run_id.empty() ? std::ios::trunc : std::ios::app);
   if (!detailed_csv_.is_open()) {
     RCLCPP_ERROR(logger_, "[MincoPlanner] Failed to open minco perf CSV: %s", config_.detailed_csv_path.c_str());
     config_.detailed_csv_enable = false;
     return;
   }
 
-  writeDetailedHeader();
+  if (detailed_csv_.tellp() == 0) writeDetailedHeader();
 }
 
 void PlannerPerformanceMonitor::close()

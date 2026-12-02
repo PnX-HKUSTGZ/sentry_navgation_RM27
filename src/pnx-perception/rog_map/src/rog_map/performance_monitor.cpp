@@ -84,23 +84,24 @@ void PerformanceMonitor::configure(const PerformanceConfig &config) {
   if (!config_.enable) {
     return;
   }
+  const auto mode = config_.run_id.empty() ? std::ios::trunc : std::ios::app;
   if (detailedCsvEnabled()) {
     detailed_csv_.open(config_.detailed_csv_path,
-                       std::ios::out | std::ios::trunc);
+                       mode);
     if (!detailed_csv_.is_open()) {
       std::cerr << "[ROGMapPerf] failed to open detailed_csv_path: "
                 << config_.detailed_csv_path << std::endl;
-    } else {
+    } else if (detailed_csv_.tellp() == 0) {
       writeDetailedHeader();
     }
   }
   if (summaryCsvEnabled()) {
     summary_csv_.open(config_.summary_csv_path,
-                      std::ios::out | std::ios::trunc);
+                      mode);
     if (!summary_csv_.is_open()) {
       std::cerr << "[ROGMapPerf] failed to open summary_csv_path: "
                 << config_.summary_csv_path << std::endl;
-    } else {
+    } else if (summary_csv_.tellp() == 0) {
       writeSummaryHeader();
     }
   }
@@ -373,38 +374,14 @@ void PerformanceMonitor::maybeWriteSummary(double stamp) {
   }
 
   if (printEnabled()) {
-    std::cerr
-        << "[ROGMapPerf] win=" << std::fixed << std::setprecision(2) << duration
-        << "s cloud_cb_hz=" << cloud_hz << " map_update_hz=" << valid_hz
-        << "Hz field_update=" << field_hz << "Hz\n"
-        << "  time_ms: total=" << stats_.total_update_time
-        << " raycast=" << stats_.raycast_time
-        << " (parallel=" << stats_.raycast_parallel_time
-        << " merge=" << stats_.raycast_merge_time
-        << " endpoint_dedup=" << stats_.raycast_endpoint_dedup_time << ")"
-        << " prob=" << stats_.prob_update_time
-        << " projection=" << stats_.projection_total_time
-        << " field=" << stats_.field_time
-        << " snapshot=" << stats_.query_refresh_time << '\n'
-        << "  input_age_ms: cloud_to_callback=" << stats_.cloud_queue_delay_ms
-        << " cloud_odom_stamp_delta=" << stats_.odom_age_ms << '\n'
-        << "  rays: input=" << stats_.raycast_used_point_count
-        << " unique_endpoints=" << stats_.raycast_unique_endpoint_count
-        << " duplicate_endpoints=" << stats_.raycast_endpoint_dedup_count
-        << '\n'
-        << "  cells: free=" << stats_.free_count
-        << " passable=" << stats_.passable_count
-        << " occupied=" << stats_.occupied_count
-        << " unknown=" << stats_.unknown_count << '\n'
-        << "  classification: thin=" << stats_.projection_thin_surface_count
-        << " solid_wall=" << stats_.projection_vertical_wall_count
-        << " hollow_tunnel=" << stats_.projection_hollow_tunnel_count
-        << " ambiguous=" << stats_.projection_ambiguous_occupied_count
-        << " empty=" << stats_.projection_empty_column_count
-        << " dropout_hold=" << stats_.projection_clearance_dropout_hold_count
-        << " bounded_fill=" << stats_.projection_clearance_hole_fill_count
-        << " insufficient=" << stats_.projection_insufficient_observation_count
-        << std::endl;
+    std::ostringstream line;
+    line << std::fixed << std::setprecision(1)
+         << "[ROGMapPerf] cloud_cb_hz=" << cloud_hz << " map_update_hz=" << valid_hz
+         << " field_hz=" << field_hz << " update_ms=" << stats_.total_update_time
+         << " cloud_delay_ms=" << stats_.cloud_queue_delay_ms
+         << " odom_delta_ms=" << stats_.odom_age_ms << std::setprecision(0)
+         << " occupied=" << stats_.occupied_count << " unknown=" << stats_.unknown_count;
+    std::cerr << line.str() << std::endl;
   }
   resetWindow(stamp);
 }

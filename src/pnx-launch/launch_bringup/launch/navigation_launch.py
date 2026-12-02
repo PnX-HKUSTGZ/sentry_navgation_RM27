@@ -14,6 +14,8 @@
 
 
 import os
+
+from launch_bringup_logging.session import console_color, performance_paths, save_parameters
 from pathlib import Path
 
 import yaml
@@ -170,6 +172,8 @@ def _configure_navigation_mode(context, bringup_dir):
                 convert_types=True,
             ).perform(context)
 
+        selected_params_file = performance_paths(context, selected_params_file)
+
     if legacy_terrain == "auto":
         legacy_terrain = "false" if navigation_mode == "minco" else "true"
 
@@ -264,7 +268,7 @@ def generate_launch_description():
         "RCUTILS_LOGGING_BUFFERED_STREAM", "1"
     )
 
-    colorized_output_envvar = SetEnvironmentVariable("RCUTILS_COLORIZED_OUTPUT", "1")
+    colorized_output_envvar = SetEnvironmentVariable("RCUTILS_COLORIZED_OUTPUT", console_color())
 
     declare_namespace_cmd = DeclareLaunchArgument(
         "namespace",
@@ -630,6 +634,7 @@ def generate_launch_description():
     ld.add_action(declare_navigation_mode_cmd)
     ld.add_action(declare_enable_legacy_terrain_cmd)
     ld.add_action(configure_navigation_mode_cmd)
+    ld.add_action(OpaqueFunction(function=save_parameters, args=["navigation", configured_params]))
     # Add the actions to launch all of the navigation nodes
     ld.add_action(start_terrain_analysis_cmd)
     ld.add_action(start_terrain_analysis_ext_cmd)

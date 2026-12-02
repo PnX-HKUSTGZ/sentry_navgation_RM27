@@ -140,6 +140,8 @@ Without arguments, the script processes every grid under `map/{simulation,realit
 
 ## 4. Running
 
+Watch the `[NAV]` status line after startup. The `Navigation logs` message gives the archive directory for this run. For localization, planning and stop reasons, see the [navigation log guide (Chinese)](src/pnx-launch/launch_bringup/NAVIGATION_LOGS.md).
+
 All commands below assume a built and sourced workspace. Keep the single-robot namespace at its empty default by **omitting `namespace`**. Nonempty namespaces are rejected; the multi-robot entry is outside the current supported setup.
 
 ### 4.1 Ordinary simulation
