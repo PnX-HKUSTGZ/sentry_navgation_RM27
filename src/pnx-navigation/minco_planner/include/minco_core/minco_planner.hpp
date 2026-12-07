@@ -8,6 +8,8 @@
 #include "minco_core/components/overlap_escape_guard.hpp"
 #include "minco_core/performance/planner_performance_monitor.hpp"
 
+#include "ros_interfaces/msg/navigation_state.hpp"
+
 #include <limits>
 
 namespace rog_map {
@@ -69,6 +71,9 @@ public:
   bool checkCollision(const geometry_utils::Trajectory & traj);
   bool checkCollision(const geometry_utils::Trajectory & position_traj,
     const geometry_utils::Trajectory & yaw_traj);
+
+  void reportPlanningState(const char * previous, const char * state, const char * reason,
+    uint64_t session);
 
   // Accessors for FSM
   bool isTrajSafe() const { return is_traj_safe_.load(); }
@@ -280,6 +285,8 @@ private:
   std::unique_ptr<GlobalPathSearcher> global_path_searcher_;
   std::unique_ptr<LocalPathProcessor> local_path_processor_;
   std::unique_ptr<TrajectorySafetyChecker> safety_checker_;
+  rclcpp::Publisher<ros_interfaces::msg::NavigationState>::SharedPtr fsm_state_pub_;
+  uint64_t fsm_event_sequence_ = 0;
   std::unique_ptr<MincoFsm> fsm_;
   SimpleCorridorGenerator::Ptr corridor_gen_;
   RecoverServer::Ptr recovery_server_;

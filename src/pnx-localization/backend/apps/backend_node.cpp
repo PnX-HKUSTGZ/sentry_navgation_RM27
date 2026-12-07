@@ -433,6 +433,8 @@ public:
         create_publisher<rm27_localization_interfaces::msg::LocalizationStatus>(
             "~/localization_status",
             rclcpp::QoS(1).reliable().transient_local());
+    state_events_ = create_publisher<rm27_localization_interfaces::msg::LocalizationStatus>(
+        "~/localization_events", rclcpp::QoS(64).reliable().transient_local());
     recovery_markers_ = create_publisher<visualization_msgs::msg::MarkerArray>(
         "~/recovery_markers", rclcpp::QoS(1).reliable().transient_local());
     clearRecoveryMarkers();
@@ -1138,6 +1140,15 @@ private:
       m.instance_id = latest_frame_->identity.instance;
       m.epoch = latest_frame_->identity.epoch;
     }
+    // Keep a bounded history of committed changes separately from the control heartbeat.
+    const auto & p = last_event_;
+    if (m.state != p.state || m.reason != p.reason || m.instance_id != p.instance_id ||
+        m.generation != p.generation || m.epoch != p.epoch || m.segment != p.segment ||
+        m.global_trusted != p.global_trusted || m.map_ready != p.map_ready ||
+        m.tf_published != p.tf_published || m.frozen != p.frozen) {
+      state_events_->publish(m);
+      last_event_ = m;
+    }
     if (m.state != last_logged_state_ ||
         (localizer_ && localizer_->failed() && !map_failure_logged_)) {
       RCLCPP_INFO(get_logger(),
@@ -1149,8 +1160,8 @@ private:
     }
     if (!m.global_trusted && m.map_ready)
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 10000,
-                           "Waiting for verified map localization: %s",
-                           m.reason.c_str());
+                           "Navigation output unavailable: mode=%s tf=%d frozen=%d reason=%s",
+                           constraint_mode_.c_str(), m.tf_published, m.frozen, m.reason.c_str());
     status_pub_->publish(m);
   }
   /// 用同刻 world←odom 与 IMU 位姿建立导航
@@ -1698,6 +1709,8 @@ private:
   rclcpp::Client<rm27_localization_interfaces::srv::ResetFrontend>::SharedPtr
       reset_client_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr reset_service_;
+  rm27_localization_interfaces::msg::LocalizationStatus last_event_;
+  rclcpp::Publisher<rm27_localization_interfaces::msg::LocalizationStatus>::SharedPtr state_events_;
   std::string last_logged_state_;
   bool map_failure_logged_ = false;
   std::string bundle_, odom_frame_, base_frame_;

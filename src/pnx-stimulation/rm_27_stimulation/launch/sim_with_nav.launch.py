@@ -20,6 +20,7 @@ from launch.events import Shutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_bringup_logging.session import begin_session
 
 
 def _load_yaml(path):
@@ -362,6 +363,7 @@ def generate_launch_description():
                     os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE") or "",
                 description="Fast DDS transport XML for large clouds; empty disables the override. Existing environment profiles take precedence by default.",
             ),
+            OpaqueFunction(function=begin_session, args=["simulation"]),
             OpaqueFunction(function=_configure_dds_transport),
             OpaqueFunction(function=_launch_sim_stack),
         ]

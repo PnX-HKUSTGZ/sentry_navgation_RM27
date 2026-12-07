@@ -14,6 +14,8 @@
 
 
 import os
+
+from launch_bringup_logging.session import console_color, save_parameters
 import yaml
 
 from ament_index_python.packages import get_package_share_directory
@@ -64,7 +66,7 @@ def generate_launch_description():
         "RCUTILS_LOGGING_BUFFERED_STREAM", "1"
     )
 
-    colorized_output_envvar = SetEnvironmentVariable("RCUTILS_COLORIZED_OUTPUT", "1")
+    colorized_output_envvar = SetEnvironmentVariable("RCUTILS_COLORIZED_OUTPUT", console_color())
 
     declare_namespace_cmd = DeclareLaunchArgument(
         "namespace",
@@ -230,6 +232,7 @@ def generate_launch_description():
     ld.add_action(start_point_lio_node)
     # 后端链接重定位计算库，同一进程内调度，禁止第二个 TF 发布者。
     def start_backend(context):
+        save_parameters(context, "localization", configured_params)
         with open(params_file.perform(context), encoding="utf-8") as stream:
             configuration = yaml.safe_load(stream) or {}
         enabled = configuration.get("rm27_backend", {}).get("ros__parameters", {}).get("enabled", False)
@@ -263,6 +266,7 @@ def generate_launch_description():
             # 预处理地图包默认位于 prior_pcd_file + .rm27，也可由 YAML 显式指定。
             overrides = {"prior_map.file": prior_pcd_file, "constraint.mode": "prior_map",
                          "output.publish_tf": True, "recovery.navigation_grid": map_yaml_file}
+        save_parameters(context, "backend", overrides=overrides)
         return [LogInfo(msg=f"[launch_bringup] rm27_backend localization mode: {mode} (from {source})"),
                 Node(
             package="rm27_backend", executable="rm27_backend_node", name="rm27_backend",

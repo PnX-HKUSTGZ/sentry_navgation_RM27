@@ -20,6 +20,7 @@
 #include "tf2_ros/buffer.h"
 
 #include "ros_interfaces/msg/mpc_position_command.hpp"
+#include "ros_interfaces/msg/navigation_state.hpp"
 
 #include "log.hpp"
 #include "minco_controller/mpc_solver.hpp"
@@ -123,6 +124,10 @@ private:
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr mpc_predict_path_pub_;
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr mpc_real_path_pub_;
+  // Written while data_mtx_ is held, in the same callbacks as the control decision.
+  void reportDecision(const rclcpp::Time & stamp, const char * state, const std::string & reason);
+  rclcpp::Publisher<ros_interfaces::msg::NavigationState>::SharedPtr decision_pub_;
+  ros_interfaces::msg::NavigationState last_decision_;
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_mpc_pub_;
 
   // === TF & Costmap & Frames ===

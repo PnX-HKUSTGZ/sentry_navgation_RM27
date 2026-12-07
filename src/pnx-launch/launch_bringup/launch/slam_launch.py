@@ -14,6 +14,9 @@
 
 
 import os
+
+from launch_bringup_logging.session import save_parameters
+from launch.actions import OpaqueFunction
 import sysconfig
 
 from ament_index_python.packages import get_package_share_directory
@@ -186,6 +189,7 @@ def generate_launch_description():
     ld.add_action(declare_log_level_cmd)
 
     # Running Map Saver Server
+    ld.add_action(OpaqueFunction(function=save_parameters, args=["slam", configured_params]))
     ld.add_action(start_map_saver_server_cmd)
     ld.add_action(start_lifecycle_manager_cmd)
 

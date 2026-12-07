@@ -512,6 +512,45 @@ TEST_F(FakeVelTransformFixture, SameGenerationTfPauseDoesNotLatchPlan)
 }
 
 /// MINCO 保持固定 Path token 时，更新后的 PoseStamped 时间仍能重新放行恢复后的速度。
+TEST_F(FakeVelTransformFixture, GateEventsExplainHeartbeatLossAndReplanning)
+{
+  using State = ros_interfaces::msg::NavigationState;
+  using Status = rm27_localization_interfaces::msg::LocalizationStatus;
+  createNodes(false, 2., {rclcpp::Parameter("localization_guard_enabled", true),
+                          rclcpp::Parameter("localization_timeout", .4)});
+  const auto retained = rclcpp::QoS(64).reliable().transient_local();
+  std::vector<std::string> reasons;
+  auto gate = test_node_->create_subscription<State>("/fake_vel_transform/input_gate", retained,
+    [&](State::ConstSharedPtr msg) { reasons.push_back(msg->reason); });
+  auto status = test_node_->create_publisher<Status>("/rm27_backend/localization_status", retained);
+  auto plan = test_node_->create_publisher<nav_msgs::msg::Path>("/plan", 10);
+  const auto deadline = std::chrono::seconds(2);
+  ASSERT_TRUE(spinUntil([&] {
+    return !reasons.empty() && status->get_subscription_count() && plan->get_subscription_count();
+  }, deadline));
+  EXPECT_EQ(reasons.back(), "WAIT_STATUS");
+  Status trusted;
+  trusted.global_trusted = true;
+  trusted.instance_id = "log-test";
+  trusted.state = "NORMAL";
+  nav_msgs::msg::Path path;
+  path.poses.resize(1);
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    trusted.header.stamp = trusted.pose_stamp = test_node_->now();
+    status->publish(trusted);
+    ASSERT_TRUE(spinUntil([&] { return reasons.back() == "WAIT_NEW_PLAN"; }, deadline));
+    path.header.stamp = test_node_->now();
+    plan->publish(path);
+    ASSERT_TRUE(spinUntil([&] { return reasons.back() == "INPUTS_READY"; }, deadline));
+    if (attempt == 0) {
+      ASSERT_TRUE(spinUntil([&] { return reasons.back() == "STATUS_TIMEOUT"; }, deadline));
+    }
+  }
+  const std::vector<std::string> expected{
+    "WAIT_STATUS", "WAIT_NEW_PLAN", "INPUTS_READY", "STATUS_TIMEOUT", "WAIT_NEW_PLAN", "INPUTS_READY"};
+  EXPECT_EQ(reasons, expected);
+}
+
 TEST_F(FakeVelTransformFixture, RecoveryPlanUsesPoseStampWhenHeaderTokenIsStable)
 {
   createNodes(

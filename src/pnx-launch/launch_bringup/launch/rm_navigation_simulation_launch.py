@@ -14,6 +14,8 @@
 
 
 import os
+
+from launch_bringup_logging.session import begin_session
 import tempfile
 
 import yaml
@@ -359,6 +361,7 @@ def generate_launch_description():
     ld.add_action(declare_navigation_mode_cmd)
     ld.add_action(declare_localization_mode_cmd)
     ld.add_action(declare_enable_legacy_terrain_cmd)
+    ld.add_action(OpaqueFunction(function=begin_session, args=["simulation"]))
     ld.add_action(OpaqueFunction(function=_validate_localization_inputs))
 
     # Add the actions to launch all of the navigation nodes

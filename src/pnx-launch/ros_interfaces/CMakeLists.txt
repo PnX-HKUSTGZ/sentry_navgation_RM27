@@ -17,6 +17,7 @@ find_package(geometry_msgs REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 
 set(msg_files
+  "msg/NavigationState.msg"
   "msg/PositionCommand.msg"
   "msg/MpcPositionCommand.msg"
 )

@@ -36,13 +36,13 @@ void MincoFsm::cancelGoal()
   follow_replan_retry_deferred_ = false;
   force_global_search_ = true;
   has_goal_ = false;
-  goal_session_ = 0U;
   if (recovery_server_) {
     recovery_server_->clearMissionGoal();
   }
   // Disabled to prevent zero-velocity deadlock
   // changeState("CANCEL_GOAL", State::EMER_STOP);
   changeState("CANCEL_GOAL", State::WAIT_GOAL);
+  goal_session_ = 0U;
 }
 
 // -----------------------------------------------------------------------------
@@ -64,9 +64,9 @@ void MincoFsm::callMainFsmOnce()
     follow_replan_retry_deferred_ = false;
     force_global_search_ = true;
     has_goal_ = false;
-    goal_session_ = 0U;
     recovery_server_->clearMissionGoal();
     changeState("STALE_SESSION", State::WAIT_GOAL);
+    goal_session_ = 0U;
   }
 
   // Consume latest goal (createPlan only sets this flag).
@@ -79,12 +79,17 @@ void MincoFsm::callMainFsmOnce()
       clearGenerateRetry();
       has_follow_replan_deadline_ = false;
       follow_replan_retry_deferred_ = false;
+      const bool session_changed = goal_session_ != new_goal_session;
       goal_ = new_goal;
       goal_session_ = new_goal_session;
       has_goal_ = true;
       force_global_search_ = true;
       recovery_server_->setMissionGoal(new_goal);
-      changeState("NewGoal", State::GENERATE_TRAJ);
+      if (session_changed && state_ == State::GENERATE_TRAJ) {
+        planner_->reportPlanningState("GENERATE_TRAJ", "GENERATE_TRAJ", "NEW_GOAL", goal_session_);
+      } else {
+        changeState("NEW_GOAL", State::GENERATE_TRAJ);
+      }
     }
   }
 
@@ -97,7 +102,7 @@ void MincoFsm::callMainFsmOnce()
     if (!has_odom) {
       return;
     }
-    changeState("INIT", State::WAIT_GOAL);
+    changeState("ODOMETRY_READY", State::WAIT_GOAL);
     break;
   }
 
@@ -115,7 +120,7 @@ void MincoFsm::callMainFsmOnce()
       return;
     }
     if (!has_odom) {
-      changeState("GENERATE_TRAJ", State::INIT);
+      changeState("ODOMETRY_UNAVAILABLE", State::INIT);
       return;
     }
     if (generateRetryDeferred()) {
@@ -193,7 +198,7 @@ void MincoFsm::callMainFsmOnce()
     follow_replan_not_before_ = RetryClock::now() + successful_replan_period_;
     has_follow_replan_deadline_ = true;
     follow_replan_retry_deferred_ = false;
-    changeState("GENERATE_TRAJ", State::FOLLOW_TRAJ);
+    changeState("TRAJECTORY_READY", State::FOLLOW_TRAJ);
     break;
   }
 
@@ -203,7 +208,7 @@ void MincoFsm::callMainFsmOnce()
       return;
     }
     if (!has_odom) {
-      changeState("FOLLOW_TRAJ", State::INIT);
+      changeState("ODOMETRY_UNAVAILABLE", State::INIT);
       return;
     }
 
@@ -217,11 +222,11 @@ void MincoFsm::callMainFsmOnce()
       if (planner_->getCurrentSpeed().head<2>().norm() < 0.3) {
         planner_->completeGoal(goal_session_);
         has_goal_ = false;
-        goal_session_ = 0U;
         has_follow_replan_deadline_ = false;
         follow_replan_retry_deferred_ = false;
         recovery_server_->clearMissionGoal();
         changeState("GOAL_REACHED", State::WAIT_GOAL);
+        goal_session_ = 0U;
       }
 
       return;
@@ -423,7 +428,7 @@ void MincoFsm::callMainFsmOnce()
 // -----------------------------------------------------------------------------
 
 namespace {
-[[maybe_unused]] const char * StateToString(MincoFsm::State s)
+const char * StateToString(MincoFsm::State s)
 {
   switch (s) {
   case MincoFsm::State::INIT:
@@ -461,13 +466,9 @@ void MincoFsm::changeState(const char * caller, State new_state)
     recovery_server_->reset();
   }
 
-  (void)caller;
-
-  // std::cout << "[MincoFSM] [" << (caller ? caller : "?") << "] change state from ["
-  //           << StateToString(state_) << "] to [" << StateToString(new_state) << "]" << std::endl;
-
   last_state_ = state_;
   state_ = new_state;
+  planner_->reportPlanningState(StateToString(last_state_), StateToString(state_), caller, goal_session_);
   // Disabled to prevent zero-velocity deadlock
   // stop_published_ = false;
   // goal_stop_published_ = false;

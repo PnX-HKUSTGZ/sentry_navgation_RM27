@@ -86,6 +86,8 @@ FakeVelTransform::FakeVelTransform(const rclcpp::NodeOptions & options)
   localization_timeout_ = declare_parameter("localization_timeout", .5);
   if (!std::isfinite(localization_timeout_) || localization_timeout_ <= 0)
     throw std::invalid_argument("localization_timeout must be positive");
+  gate_pub_ = create_publisher<ros_interfaces::msg::NavigationState>(
+    "~/input_gate", rclcpp::QoS(64).reliable().transient_local());
   if (localization_guard_enabled_) {
     localization_sub_ = create_subscription<rm27_localization_interfaces::msg::LocalizationStatus>(
       "/rm27_backend/localization_status", rclcpp::QoS(1).reliable().transient_local(),
@@ -113,6 +115,7 @@ FakeVelTransform::FakeVelTransform(const rclcpp::NodeOptions & options)
           localization_trusted_ && !msg->poses.empty() &&
           (plan_stamp_fresh || plan_received_after_recovery))
           localization_replanned_ = true;
+        reportInputGate(now());
       });
   }
   current_robot_base_angle_ = 0.0;
@@ -201,6 +204,8 @@ void FakeVelTransform::localizationCallback(
     localization_recovered_stamp_ = current;
     localization_replanned_ = false;
   }
+  untrusted_reason_ = !m.global_trusted ? "LOCALIZATION_UNTRUSTED" :
+    (age < 0 || age > localization_timeout_) ? "STATUS_STAMP_INVALID" : "POSE_STAMP_INVALID";
   localization_trusted_ = trusted;
   localization_continuous_ = trusted || continuous;
   localization_received_ = std::chrono::steady_clock::now();
@@ -209,6 +214,37 @@ void FakeVelTransform::localizationCallback(
     publishStop();
     motion_command_active_ = false;
   }
+  reportInputGate(current);
+}
+
+// Report the freshness checks independently of the requested velocity.
+void FakeVelTransform::reportInputGate(const rclcpp::Time & stamp)
+{
+  const char * reason = "INPUTS_READY";
+  if (!localizationReady()) {
+    if (localization_received_.time_since_epoch().count() == 0) {
+      reason = "WAIT_STATUS";
+    } else if (std::chrono::duration<double>(std::chrono::steady_clock::now() -
+               localization_received_).count() > localization_timeout_) {
+      reason = "STATUS_TIMEOUT";
+    } else {
+      reason = localization_trusted_ ? "WAIT_NEW_PLAN" : untrusted_reason_;
+    }
+  } else if (use_latest_odom_for_cmd_ && !odometryFresh(stamp)) {
+    reason = "ODOMETRY_STALE";
+  } else if (!terrainMapFresh(stamp)) {
+    reason = "TERRAIN_STALE";
+  }
+  if (gate_reason_ == reason) return;
+  ros_interfaces::msg::NavigationState event;
+  event.header.stamp = stamp;
+  event.previous = gate_state_;
+  gate_reason_ = reason;
+  gate_state_ = gate_reason_ == "INPUTS_READY" ? "READY" : "BLOCKED";
+  event.reason = gate_reason_;
+  event.state = gate_state_;
+  event.sequence = ++gate_sequence_;
+  gate_pub_->publish(event);
 }
 
 /// 验收可选自旋速度，非有限值清零。
@@ -365,6 +401,7 @@ void FakeVelTransform::publishTransform()
       localization_continuous_ = false;
     }
   }
+  reportInputGate(now);
   if (use_latest_odom_for_cmd_ && !odometryFresh(now)) {
     if (motion_command_active_) {
       publishStop();

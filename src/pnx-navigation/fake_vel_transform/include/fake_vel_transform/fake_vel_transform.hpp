@@ -30,6 +30,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "rm27_localization_interfaces/msg/localization_status.hpp"
 #include "sensor_msgs/msg/point_cloud2.hpp"
+#include "ros_interfaces/msg/navigation_state.hpp"
 #include "tf2_ros/transform_broadcaster.h"
 
 namespace fake_vel_transform
@@ -44,6 +45,11 @@ public:
 private:
   /// 后端状态必须新鲜且可信，恢复后要求新的规划路径。
   bool localizationReady() const;
+  void reportInputGate(const rclcpp::Time & now);
+  rclcpp::Publisher<ros_interfaces::msg::NavigationState>::SharedPtr gate_pub_;
+  std::string gate_reason_, gate_state_;
+  const char * untrusted_reason_ = "WAIT_STATUS";
+  uint64_t gate_sequence_ = 0;
   /// 接收可信快照，失效立即停止并作废恢复前路径许可。
   void localizationCallback(const rm27_localization_interfaces::msg::LocalizationStatus & msg);
   bool localization_guard_enabled_{false}, localization_trusted_{false},

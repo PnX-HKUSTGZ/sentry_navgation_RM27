@@ -62,6 +62,20 @@ void MincoMpcController::resetSolverState() {
   integral_err_.setZero();
 }
 
+void MincoMpcController::reportDecision(const rclcpp::Time & stamp, const char * state,
+                                        const std::string & reason) {
+  const uint64_t token = trajectory_session_gate_.expectedToken();
+  if (!decision_pub_ || (last_decision_.state == state && last_decision_.reason == reason &&
+                         last_decision_.session == token)) return;
+  last_decision_.previous = last_decision_.state;
+  last_decision_.state = state;
+  last_decision_.reason = reason;
+  last_decision_.session = token;
+  last_decision_.header.stamp = stamp;
+  ++last_decision_.sequence;
+  decision_pub_->publish(last_decision_);
+}
+
 geometry_msgs::msg::TwistStamped
 MincoMpcController::failClosedCommand(const rclcpp::Time &stamp,
                                       const std::string &reason) {
@@ -80,6 +94,10 @@ MincoMpcController::failClosedCommand(const rclcpp::Time &stamp,
     cmd_vel_mpc_pub_->publish(zero);
   }
 
+  {
+    std::lock_guard<std::mutex> lock(data_mtx_);
+    reportDecision(stamp, "BLOCKED", reason);
+  }
   if (auto node = node_.lock()) {
     RCLCPP_WARN_THROTTLE(logger_, *node->get_clock(), 1000,
                          "Minco MPC fail-closed: %s", reason.c_str());
@@ -540,6 +558,9 @@ void MincoMpcController::configure(
       node->create_publisher<nav_msgs::msg::Path>("mpc_real_path", 1);
   cmd_vel_mpc_pub_ =
       node->create_publisher<geometry_msgs::msg::Twist>(cmd_vel_mpc_topic_, 1);
+  decision_pub_ = rclcpp::create_publisher<ros_interfaces::msg::NavigationState>(
+      *node, "~/mpc_state", rclcpp::QoS(64).reliable().transient_local());
+  last_decision_ = ros_interfaces::msg::NavigationState{};
   real_path_history_.clear();
   last_real_path_pub_time_ = node->now();
   {
@@ -645,6 +666,7 @@ void MincoMpcController::cleanup() {
   mpc_predict_path_pub_.reset();
   mpc_real_path_pub_.reset();
   cmd_vel_mpc_pub_.reset();
+  decision_pub_.reset();
   {
     std::lock_guard<std::mutex> lock(solver_mtx_);
     solver_.reset();
@@ -1714,6 +1736,7 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommandsImpl
       raw_cmd.linear.y = vy;
       raw_cmd.angular.z = wz;
       cmd_vel_mpc_pub_->publish(raw_cmd);
+      reportDecision(now, "TRACKING", "FRESH_COMMAND");
     }
   }
   if (!generation_current) {

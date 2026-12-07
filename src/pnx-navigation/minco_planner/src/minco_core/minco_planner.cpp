@@ -1220,6 +1220,11 @@ void MincoPlanner::configure(
   planner_handle_ = MincoPlanner::Ptr(this, [](MincoPlanner *) {});
 
   // High-level FSM @ 20Hz.
+  // A regular publisher also records configuration and deactivation transitions.
+  fsm_state_pub_ = rclcpp::create_publisher<ros_interfaces::msg::NavigationState>(
+      *node, "~/fsm_state", rclcpp::QoS(64).reliable().transient_local());
+  fsm_event_sequence_ = 0;
+  reportPlanningState("", "INIT", "CONFIGURED", 0);
   fsm_ = std::make_unique<MincoFsm>(planner_handle_, recovery_server_,
                                     failed_replan_retry_period_,
                                     successful_replan_period_);
@@ -1259,6 +1264,18 @@ void MincoPlanner::configure(
 
   on_set_parameters_callback_handle_ = node->add_on_set_parameters_callback(
       std::bind(&MincoPlanner::onSetParameters, this, std::placeholders::_1));
+}
+
+void MincoPlanner::reportPlanningState(const char * previous, const char * state,
+                                      const char * reason, uint64_t session) {
+  ros_interfaces::msg::NavigationState event;
+  event.header.stamp = rosNow();
+  event.previous = previous;
+  event.state = state;
+  event.reason = reason;
+  event.session = session;
+  event.sequence = ++fsm_event_sequence_;
+  fsm_state_pub_->publish(event);
 }
 
 void MincoPlanner::setMap(
@@ -1382,6 +1399,7 @@ void MincoPlanner::cleanup() {
   request_lease_timer_.reset();
 
   fsm_.reset();
+  fsm_state_pub_.reset();
   recovery_server_.reset();
   planner_handle_.reset();
 
@@ -2425,13 +2443,10 @@ bool MincoPlanner::ReplanLocal(
 
   auto opt_end_time = rosNow().seconds();
   double opt_duration = opt_end_time - opt_start_time;
-  std::cout << GREEN
-            << "[MincoPlanner] Minco optimization time: " << opt_duration
-            << " seconds, " << "raw cost: " << final_cost << ", retime_iters: "
-            << minco_optimizer_->lastTimeAllocationIterations()
-            << ", peak |v|: " << minco_optimizer_->lastPeakVelocity()
-            << ", peak |a|: " << minco_optimizer_->lastPeakAcceleration()
-            << RESET << std::endl;
+  RCLCPP_INFO(logger_, "MINCO optimization: %.1f ms, cost=%.3f retime_iters=%d "
+              "peak_v=%.3f m/s peak_a=%.3f m/s^2",
+              opt_duration * 1000.0, final_cost, minco_optimizer_->lastTimeAllocationIterations(),
+              minco_optimizer_->lastPeakVelocity(), minco_optimizer_->lastPeakAcceleration());
 
   // 8.5 Quality gating (hard validation) before publishing.
   const bool validation_ok = validateTrajectory(opt_traj, end_state.col(0));

@@ -14,6 +14,8 @@
 
 import os
 
+from launch_bringup_logging.session import begin_session, console_color, start_monitor
+
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (
@@ -160,7 +162,7 @@ def generate_launch_description():
         "RCUTILS_LOGGING_BUFFERED_STREAM", "1"
     )
 
-    colorized_output_envvar = SetEnvironmentVariable("RCUTILS_COLORIZED_OUTPUT", "1")
+    colorized_output_envvar = SetEnvironmentVariable("RCUTILS_COLORIZED_OUTPUT", console_color())
 
     declare_namespace_cmd = DeclareLaunchArgument(
         "namespace",
@@ -357,6 +359,8 @@ def generate_launch_description():
     ld.add_action(OpaqueFunction(function=_validate_launch_contract))
 
     # Add the actions to launch all of the navigation nodes
+    ld.add_action(OpaqueFunction(function=begin_session))
+    ld.add_action(OpaqueFunction(function=start_monitor))
     ld.add_action(bringup_cmd_group)
 
     return ld
