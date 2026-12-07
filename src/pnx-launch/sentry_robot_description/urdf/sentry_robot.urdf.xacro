@@ -1,69 +1,135 @@
 <?xml version="1.0"?>
+<!-- RM27 哨兵实车描述。车体几何、关节与传感器平移与仿真模型
+     rm_27_stimulation/urdf/simulation_waking_robot.xacro 一致；不含 Gazebo 插件。
+     云台 yaw/roll 为活动关节，必须有 /joint_states（gimbal_yaw_joint、
+     gimbal_roll_joint，相对底盘的关节角，带测量时刻时间戳）才会发布对应 TF。 -->
 <robot name="sentry_robot" xmlns:xacro="http://www.ros.org/wiki/xacro">
-  <xacro:arg name="base_to_gimbal_xyz" default="0 0 0.12"/>
-  <xacro:arg name="base_to_gimbal_rpy" default="0 0 0"/>
-  <xacro:arg name="base_to_lidar_xyz" default="0.0 -0.20 0.30"/>
-  <xacro:arg name="base_to_lidar_rpy" default="0 0 0"/>
-  <xacro:arg name="base_to_imu_xyz" default="$(arg base_to_lidar_xyz)"/>
-  <xacro:arg name="base_to_imu_rpy" default="$(arg base_to_lidar_rpy)"/>
 
-  <link name="base_footprint"/>
+  <xacro:arg name="use_cad_visual" default="true" />
+  <!-- MID360 安装于 gimbal_yaw：平移与仿真相同。物理安装 roll -30 deg 已由
+       livox_ros_driver2 的 mid360_user_config.json extrinsic_parameter 同时作用于
+       点云与 IMU，此处旋转保持为零，避免重复施加同一旋转。 -->
+  <xacro:arg name="gimbal_to_lidar_xyz" default="0.0 0.126 0.130" />
+  <xacro:arg name="gimbal_to_lidar_rpy" default="0 0 0" />
+  <xacro:arg name="gimbal_to_imu_xyz" default="$(arg gimbal_to_lidar_xyz)" />
+  <xacro:arg name="gimbal_to_imu_rpy" default="$(arg gimbal_to_lidar_rpy)" />
 
-  <link name="base_link">
+  <xacro:property name="radius_wheel" value="0.080" />
+  <xacro:property name="length_wheel" value="0.065" />
+  <xacro:property name="wheel_center_offset" value="0.218" />
+  <xacro:property name="PI" value="3.1415926" />
+  <xacro:property name="mesh_root" value="package://sentry_robot_description/meshes" />
+
+  <material name="cad_body"><color rgba="0.26 0.29 0.32 1" /></material>
+  <material name="cad_wheels"><color rgba="0.025 0.025 0.028 1" /></material>
+  <material name="cad_armor"><color rgba="0.62 0.035 0.035 1" /></material>
+  <material name="cad_sensors"><color rgba="0.08 0.24 0.30 1" /></material>
+
+  <xacro:macro name="cad_visual" params="mesh material">
     <visual>
-      <origin xyz="0 0 0.05" rpy="0 0 0"/>
       <geometry>
-        <box size="0.50 0.50 0.10"/>
+        <mesh filename="${mesh_root}/rm27_sentry_visual/${mesh}.stl" />
       </geometry>
-      <material name="body_gray">
-        <color rgba="0.45 0.45 0.45 1.0"/>
-      </material>
+      <material name="${material}" />
     </visual>
-    <collision>
-      <origin xyz="0 0 0.05" rpy="0 0 0"/>
+  </xacro:macro>
+  <!-- 碰撞凸包由全部可视 CAD 顶点生成，外留 0.5 mm；轮碰撞网格位于各轮关节系。 -->
+  <xacro:macro name="cad_collision" params="mesh">
+    <collision name="${mesh}_collision">
       <geometry>
-        <box size="0.50 0.50 0.10"/>
+        <mesh filename="${mesh_root}/rm27_sentry_collision/${mesh}.stl" />
       </geometry>
     </collision>
+  </xacro:macro>
+
+  <link name="base_footprint" />
+
+  <link name="base_link">
+    <xacro:if value="$(arg use_cad_visual)">
+      <xacro:cad_visual mesh="chassis_body" material="cad_body" />
+      <xacro:cad_visual mesh="wheels" material="cad_wheels" />
+      <xacro:cad_visual mesh="chassis_armor" material="cad_armor" />
+    </xacro:if>
+    <xacro:unless value="$(arg use_cad_visual)">
+      <visual>
+        <origin xyz="0 0 0.06" rpy="0 0 0" />
+        <geometry><cylinder radius="0.30" length="0.12" /></geometry>
+        <material name="cad_body" />
+      </visual>
+    </xacro:unless>
+    <xacro:cad_collision mesh="chassis_body" />
+    <xacro:cad_collision mesh="chassis_armor" />
   </link>
 
   <joint name="base_footprint_joint" type="fixed">
-    <parent link="base_footprint"/>
-    <child link="base_link"/>
-    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <parent link="base_footprint" />
+    <child link="base_link" />
+    <origin xyz="0 0 0" rpy="0 0 0" />
   </joint>
 
-  <link name="gimbal_yaw"/>
-
-  <joint name="gimbal_yaw_joint" type="fixed">
-    <parent link="base_link"/>
-    <child link="gimbal_yaw"/>
-    <origin xyz="$(arg base_to_gimbal_xyz)" rpy="$(arg base_to_gimbal_rpy)"/>
-  </joint>
-
-  <link name="left_mid360">
-    <visual>
-      <origin xyz="0 0 0" rpy="0 0 0"/>
-      <geometry>
-        <box size="0.05 0.05 0.05"/>
-      </geometry>
-      <material name="lidar_green">
-        <color rgba="0.0 0.8 0.2 1.0"/>
-      </material>
-    </visual>
+  <link name="gimbal_yaw">
+    <xacro:if value="$(arg use_cad_visual)">
+      <xacro:cad_visual mesh="yaw_body" material="cad_body" />
+      <xacro:cad_visual mesh="yaw_sensors" material="cad_sensors" />
+    </xacro:if>
+    <xacro:cad_collision mesh="yaw_body" />
+    <xacro:cad_collision mesh="yaw_sensors" />
   </link>
-
-  <joint name="left_mid360_joint" type="fixed">
-    <parent link="base_link"/>
-    <child link="left_mid360"/>
-    <origin xyz="$(arg base_to_lidar_xyz)" rpy="$(arg base_to_lidar_rpy)"/>
+  <joint name="gimbal_yaw_joint" type="continuous">
+    <parent link="base_link" />
+    <child link="gimbal_yaw" />
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <axis xyz="0 0 1" />
+    <limit effort="5.0" velocity="1.2" />
   </joint>
 
-  <link name="imu_link"/>
+  <link name="gimbal_roll">
+    <xacro:if value="$(arg use_cad_visual)">
+      <xacro:cad_visual mesh="roll_body" material="cad_body" />
+    </xacro:if>
+    <xacro:cad_collision mesh="roll_body" />
+  </link>
+  <joint name="gimbal_roll_joint" type="revolute">
+    <parent link="gimbal_yaw" />
+    <child link="gimbal_roll" />
+    <origin xyz="0.005862518 0.015803345 0.087848857" rpy="0 0 0" />
+    <axis xyz="-1 0 0" />
+    <limit lower="0.0" upper="${PI/2}" effort="5.0" velocity="1.0" />
+  </joint>
 
+  <xacro:macro name="wheel" params="index x y yaw">
+    <link name="wheel_${index}">
+      <xacro:unless value="$(arg use_cad_visual)">
+        <visual>
+          <geometry><cylinder length="${length_wheel}" radius="${radius_wheel}" /></geometry>
+          <material name="cad_wheels" />
+        </visual>
+      </xacro:unless>
+      <xacro:cad_collision mesh="wheel_${index}" />
+    </link>
+    <joint name="base_to_wheel${index}" type="fixed">
+      <parent link="base_link" />
+      <child link="wheel_${index}" />
+      <origin xyz="${x} ${y} 0" rpy="0 ${PI/2} ${yaw}" />
+    </joint>
+  </xacro:macro>
+  <xacro:wheel index="1" x="${wheel_center_offset}" y="${-wheel_center_offset}" yaw="${-PI/4}" />
+  <xacro:wheel index="2" x="${-wheel_center_offset}" y="${wheel_center_offset}" yaw="${-PI/4}" />
+  <xacro:wheel index="3" x="${-wheel_center_offset}" y="${-wheel_center_offset}" yaw="${PI/4}" />
+  <xacro:wheel index="4" x="${wheel_center_offset}" y="${wheel_center_offset}" yaw="${PI/4}" />
+
+  <!-- Livox 驱动输出的点云与 IMU 坐标系；Point-LIO body 与 imu_link 对应。 -->
+  <link name="left_mid360" />
+  <joint name="left_mid360_joint" type="fixed">
+    <parent link="gimbal_yaw" />
+    <child link="left_mid360" />
+    <origin xyz="$(arg gimbal_to_lidar_xyz)" rpy="$(arg gimbal_to_lidar_rpy)" />
+  </joint>
+
+  <link name="imu_link" />
   <joint name="imu_joint" type="fixed">
-    <parent link="base_link"/>
-    <child link="imu_link"/>
-    <origin xyz="$(arg base_to_imu_xyz)" rpy="$(arg base_to_imu_rpy)"/>
+    <parent link="gimbal_yaw" />
+    <child link="imu_link" />
+    <origin xyz="$(arg gimbal_to_imu_xyz)" rpy="$(arg gimbal_to_imu_rpy)" />
   </joint>
 </robot>

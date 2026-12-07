@@ -206,35 +206,16 @@ ros2 launch launch_bringup rm_navigation_reality_launch.py \
   slam:=true navigation_mode:=legacy use_robot_state_pub:=false
 ```
 
-The source default for `use_robot_state_pub` is actually `true`. Calibrate the fixed `sentry_robot_description` model before using it. The physical example description, articulated simulation, and driver compensation have separate settings; the old README's universal mounting offset/roll does not apply. The current driver JSON specifies `roll: 45.0`, which is not evidence of completed hardware calibration. Avoid compensating the same rotation twice in the driver and TF. The simulated LiDAR defaults to `[0, 0.126, 0.130] m` and roll `-30°` relative to `gimbal_yaw`; do not copy that configuration to hardware without calibration.
-
-### 4.4 Loop-closure localization (localization_mode:=loop)
-
-`localization_mode:=loop` uses the known startup pose to place the first node of the backend pose graph directly in the map frame. Scan Context loop closures then limit drift; there is no prior-map registration. It works in simulation and on the physical robot. Alternatively, omit the argument and set `rm27_backend` `constraint.mode: loop` in the params file; the launch log prints the selected mode and where it came from:
+Keep mapping running and open another terminal with the workspace sourced. Use the map server tool to export `/map` as PGM and YAML:
 
 ```bash
-# Simulation
-ros2 launch rm_27_stimulation sim_with_nav.launch.py world:=RMUC2027 \
-  use_ground_truth_odom:=false navigation_mode:=minco localization_mode:=loop
-# Physical robot (the params must contain the measured startup pose)
-ros2 launch launch_bringup rm_navigation_reality_launch.py \
-  world:=highbay2 navigation_mode:=minco slam:=false localization_mode:=loop
+ros2 run nav2_map_server map_saver_cli -t /map -f /tmp/my_map --fmt pgm \
+  --ros-args -p use_sim_time:=false
 ```
 
-Requirements:
+This creates `/tmp/my_map.pgm` and `/tmp/my_map.yaml`. Replace `/tmp/my_map` with the desired output path and filename prefix (without an extension).
 
-- In the selected params file or simulation world profile, `rm27_backend` must set `startup_pose.enabled: true`, and `startup_pose.map_from_base` must be the measured map←base_footprint startup pose. Otherwise launch fails. The simulation RMUC2027/RMUL2027 profiles already define it; the physical YAML disables it by default, so fill it in yourself.
-- The map bundle is still required: its `map.pcd` is the fixed map-frame background for the MINCO/ROG vehicle layer, and ROG refuses to plan without it. The backend checks only the source PCD and `prior_map.transform`, not the grid, so PGM-only edits do not affect loop mode. `refresh_relocalization_bundle.py` from §3.3 checks both the bundle and the startup pose; its `[loop]` lines report whether the startup pose is enabled and lies in free grid space.
-
-Runtime behavior:
-
-- At startup the anchor is computed from the same-time `camera_init→base_footprint` transform. The frontend must still be in its first epoch and must not have moved more than `loop.anchor.max_startup_offset` (1 m by default); otherwise the startup anchor is not used.
-- If the backend graph fails and starts a new segment, the last trusted map←world is reused while the frontend identity is unchanged.
-- On a frontend reset or restart, the backend continues automatically on the assumption that the robot has not moved, provided that the robot was stationary during the last ~0.5 s before the reset (linear speed ≤ `loop.anchor.reset_max_speed`, 0.05 m/s; angular speed ≤ `reset_max_angular_speed_deg`, 5°/s), the first new-epoch frame is within `reset_max_offset` (0.2 m) of the new origin, and the gap since the last pre-reset frame is ≤ `reset_max_gap` (10 s). Keep the robot stopped during the reset.
-- Otherwise (a reset while driving or spinning in place, or a frontend continuity break) the state becomes `LOST`, trusted TF stops, and `fake_vel_transform` stops the robot. Re-anchor with `/initialpose` in RViz at the robot's actual position. After a loss while driving, the frozen pose lags the real position (about 1 m in simulation), so do not click on the frozen pose.
-- If one loop correction moves the output by more than `loop.anchor.jump_translation` (0.5 m) or `jump_rotation_deg` (10°), the localization generation increases and downstream motion waits for a new plan.
-
-Limitations: the anchor comes from the startup pose or manual input and is **not verified against the map**; the status reason says `not map-verified`. Loop closures only pull the robot back onto its own history, so first-pass drift is not corrected. Accuracy depends on the startup pose and Point-LIO drift; this mode does not replace `prior_map` global localization.
+The source default for `use_robot_state_pub` is actually `true`. Calibrate the fixed `sentry_robot_description` model before using it. The physical example description, articulated simulation, and driver compensation have separate settings; the old README's universal mounting offset/roll does not apply. The current driver JSON specifies `roll: 45.0`, which is not evidence of completed hardware calibration. Avoid compensating the same rotation twice in the driver and TF. The simulated LiDAR defaults to `[0, 0.126, 0.130] m` and roll `-30°` relative to `gimbal_yaw`; do not copy that configuration to hardware without calibration.
 
 ## 5. Common launch arguments
 
@@ -252,7 +233,7 @@ ros2 launch launch_bringup rm_navigation_reality_launch.py --show-args
 | `slam` | `false`; requires legacy and Point-LIO when enabled |
 | `navigation_mode` | `legacy` or `minco`; default `legacy` |
 | `use_ground_truth_odom` | Simulation default `true`; explicitly set `false` for Point-LIO validation |
-| `localization_mode` | Point-LIO backend localization: `auto` by default, which uses `rm27_backend` `constraint.mode` from the selected params file (including the simulation world profile); pass `prior_map` or `loop` (see 4.4) to override it. An explicit `loop` requires `use_ground_truth_odom:=false` and `slam:=false` |
+| `localization_mode` | Point-LIO backend localization: `auto` by default, which uses `rm27_backend` `constraint.mode` from the selected params file (including the simulation world profile); pass `prior_map` or `loop` to override it. An explicit `loop` requires `use_ground_truth_odom:=false` and `slam:=false` |
 | `namespace` | Empty default; omit it. Nonempty values are rejected |
 | `use_sim_time` | Simulation `true`; hardware `false` |
 | `params_file` | Selects simulation/reality `nav2_params.yaml` or `minco_params.yaml` by mode; custom MINCO files must be complete profiles |

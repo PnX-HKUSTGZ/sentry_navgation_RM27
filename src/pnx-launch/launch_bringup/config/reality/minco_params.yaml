@@ -51,22 +51,23 @@ controller_server:
     MincoMpc:
       plugin: "minco_controller::MincoMpcController"
       opt_path_topic: minco/opt_path
-      # 使用 loam_interface 转换后的 odom 系里程计，避免控制器坐标系不匹配。
-      odom_topic: /lidar_odometry
+      # 底盘系 odom 里程计（sensor_scan_generation 按同刻云台 TF 转换），与云台转角无关。
+      odom_topic: /odometry
       cmd_vel_mpc_topic: minco/cmd_vel_mpc
       odom_timeout: 0.25
       trajectory_timeout: 1.50
       future_stamp_tolerance: 0.05
       dt: 0.05
-      lookahead_time: 0.50
+      # 提前跟踪洞口转弯，预留横向修正时间。
+      lookahead_time: 1.00
       use_small_gyro_mode: false
       fixed_wz: 0.0
       deadzone_speed_threshold: 0.05
       control_delay_compensation: 0.05
       # 限制参考轨迹领先车体的时间，避免短轨迹起步后追不上参考。
       reference_progress_max_lead_time: 0.25
-      # 静止时允许前探起步参考；前探和 MPC 时域须覆盖在安全检查时域内。
-      reference_startup_max_lead_time: 1.50
+      # 静止时允许前探起步参考；起步前探、MPC 时域和延迟补偿之和须在安全检查时域内。
+      reference_startup_max_lead_time: 0.95
       reference_startup_target_speed: 0.08
       # 仅在实测速度处于死区且轨迹方向有效时设置起步指令下限，以克服静摩擦。
       reference_startup_min_command_speed: 0.60
@@ -86,7 +87,8 @@ controller_server:
       slope_speed_limit: 1.00
       Q: [3.0, 3.0, 2.0]
       q_along: 3.0
-      q_cross: 60.0
+      # 横向跟踪权重，减少窄洞口的侧向偏差。
+      q_cross: 120.0
       R: [1.5, 1.5, 1.0]
       vx_min: -1.2
       vx_max: 1.2
@@ -104,13 +106,13 @@ controller_server:
       alpha_max: 2.0
       odom_frame: odom
       map_frame: map
-      # 底盘旋转中心到 MID360 的刚性外参，用于位姿及速度补偿。
+      # 里程计已是底盘原点；雷达随云台转动，不能用固定偏移补偿。
       lidar_offset_x: 0.0
-      lidar_offset_y: -0.20
+      lidar_offset_y: 0.0
       lidar_roll_offset: 0.0
       performance:
         enable: true
-        print_enable: true
+        print_enable: false
         detailed_csv_enable: false
         odom_sub_debug_enable: false
         mpc_csv_path: /tmp/rm27_minco_mpc_reality.csv
@@ -151,14 +153,15 @@ local_costmap:
         obstacle_threshold: 65
         stale_timeout: 1.75
         tf_timeout: 0.10
-        obstacle_marking_max_range: 2.0
+        # 0 表示不限制动态障碍投影距离。
+        obstacle_marking_max_range: 0.0
         footprint_clearing_enabled: true
       # 对 ROG 写入的障碍在合并地图中膨胀。
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         enabled: true
-        cost_scaling_factor: 8.0
-        inflation_radius: 0.40
+        cost_scaling_factor: 4.0
+        inflation_radius: 0.60
 
       use_sim_time: false
       update_frequency: 10.0
@@ -169,9 +172,8 @@ local_costmap:
       width: 5
       height: 5
       resolution: 0.05
-      # 实车按 0.50×0.50 米多边形检查，半径仅作兼容回退。
-      robot_radius: 0.36
-      footprint: "[[-0.25, -0.25], [0.25, -0.25], [0.25, 0.25], [-0.25, 0.25]]"
+      # 与仿真同一 CAD 凸包及云台全行程足迹，含 1 mm 物理接触余量与 1 mm 导航余量。
+      footprint: "[[0.10517338, 0.31217536], [-0.10117875, 0.31217536], [-0.21156659, 0.29764252], [-0.23081877, 0.29248392], [-0.24058599, 0.2884382], [-0.25211314, 0.281783], [-0.25965009, 0.2759997], [-0.27789549, 0.25775429], [-0.28024036, 0.25469839], [-0.29125801, 0.23561527], [-0.29348014, 0.23025058], [-0.29766624, 0.21462785], [-0.31217536, 0.10442012], [-0.31217536, -0.10019518], [-0.29700846, -0.21539924], [-0.29237356, -0.23269691], [-0.28989991, -0.23866884], [-0.28382959, -0.24918294], [-0.27588549, -0.25953588], [-0.25764009, -0.27778129], [-0.25339185, -0.28104108], [-0.23689472, -0.2905657], [-0.22842728, -0.29407303], [-0.21248534, -0.29834466], [-0.10743075, -0.31217536], [0.10742292, -0.31217536], [0.21748776, -0.29768505], [0.22376513, -0.29600303], [0.23880319, -0.28977406], [0.24929719, -0.28371535], [0.25965009, -0.27577129], [0.27789549, -0.25752589], [0.28024043, -0.2544699], [0.29125799, -0.23538693], [0.29348013, -0.23002222], [0.29766624, -0.21439943], [0.31217536, -0.10419173], [0.31217536, 0.10042359], [0.29700846, 0.21562762], [0.29237356, 0.2329253], [0.28989991, 0.23889723], [0.28382955, 0.24941139], [0.27588549, 0.25976429], [0.25764022, 0.27800957], [0.25457972, 0.28035797], [0.23847687, 0.28965495], [0.22681878, 0.29448389], [0.21451807, 0.29777986]]"
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: true
@@ -189,14 +191,15 @@ global_costmap:
         obstacle_threshold: 65
         stale_timeout: 1.75
         tf_timeout: 0.10
-        # 实车全局动态障碍投影不限距离；0 表示不限制。
-        obstacle_marking_max_range: 0.0
+        # 全局动态障碍范围覆盖局部前瞻和车体边缘；直接安全查询仍使用完整 ROG 范围。
+        obstacle_marking_max_range: 3.0
         footprint_clearing_enabled: true
+      # 静态膨胀区仅作软代价，外沿衰减，减少沿高代价边界绕行；实测障碍保持硬约束。
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         enabled: true
-        cost_scaling_factor: 8.0
-        inflation_radius: 0.40
+        cost_scaling_factor: 5.0
+        inflation_radius: 0.60
 
       use_sim_time: false
       update_frequency: 5.0
@@ -204,8 +207,7 @@ global_costmap:
       global_frame: map
       robot_base_frame: gimbal_yaw_fake
       # 与局部地图及 MINCO 安全足迹保持一致。
-      robot_radius: 0.36
-      footprint: "[[-0.25, -0.25], [0.25, -0.25], [0.25, 0.25], [-0.25, 0.25]]"
+      footprint: "[[0.10517338, 0.31217536], [-0.10117875, 0.31217536], [-0.21156659, 0.29764252], [-0.23081877, 0.29248392], [-0.24058599, 0.2884382], [-0.25211314, 0.281783], [-0.25965009, 0.2759997], [-0.27789549, 0.25775429], [-0.28024036, 0.25469839], [-0.29125801, 0.23561527], [-0.29348014, 0.23025058], [-0.29766624, 0.21462785], [-0.31217536, 0.10442012], [-0.31217536, -0.10019518], [-0.29700846, -0.21539924], [-0.29237356, -0.23269691], [-0.28989991, -0.23866884], [-0.28382959, -0.24918294], [-0.27588549, -0.25953588], [-0.25764009, -0.27778129], [-0.25339185, -0.28104108], [-0.23689472, -0.2905657], [-0.22842728, -0.29407303], [-0.21248534, -0.29834466], [-0.10743075, -0.31217536], [0.10742292, -0.31217536], [0.21748776, -0.29768505], [0.22376513, -0.29600303], [0.23880319, -0.28977406], [0.24929719, -0.28371535], [0.25965009, -0.27577129], [0.27789549, -0.25752589], [0.28024043, -0.2544699], [0.29125799, -0.23538693], [0.29348013, -0.23002222], [0.29766624, -0.21439943], [0.31217536, -0.10419173], [0.31217536, 0.10042359], [0.29700846, 0.21562762], [0.29237356, 0.2329253], [0.28989991, 0.23889723], [0.28382955, 0.24941139], [0.27588549, 0.25976429], [0.25764022, 0.27800957], [0.25457972, 0.28035797], [0.23847687, 0.28965495], [0.22681878, 0.29448389], [0.21451807, 0.29777986]]"
       resolution: 0.05
       track_unknown_space: true
       static_layer:
@@ -235,8 +237,8 @@ planner_server:
         # 实测占用参与全局动态硬约束；未知及观测前沿不作为该掩码的障碍。
         dynamic_global_obstacle:
           enable: false
-          # 覆盖实车角点半径及一格地图余量。
-          collision_distance: 0.41
+          # 覆盖 CAD 足迹外接半径（0.379 m）及一格地图余量。
+          collision_distance: 0.43
         clip_seed_by_rog_boundary: true
         rog_boundary_margin: 0.30
         rog_boundary_sample_step: 0.10
@@ -246,8 +248,8 @@ planner_server:
           max_step: 0.06
           max_slope_deg: 28.0
           # 全局边缘余量须与实车多边形及栅格分辨率匹配。
-          lethal_clearance_radius: 0.41
-          clearance_radius: 0.41
+          lethal_clearance_radius: 0.44
+          clearance_radius: 0.46
           clearance_cost: 240
       exploration:
         boundary_margin: 0.30
@@ -260,21 +262,21 @@ planner_server:
       allow_unknown: false
       # 允许进入未知 ROG 区域；PGM 黑区、实测障碍及权重策略仍独立生效。
       allow_unknown_motion: true
-      odom_topic: /aft_mapped_to_init
-      # 底盘到雷达的偏移，与控制器及实车描述保持一致。
+      # 底盘系里程计，独立于云台转动；偏移因此为零，与控制器一致。
+      odom_topic: /odometry
       lidar_offset_x: 0.0
-      lidar_offset_y: -0.20
+      lidar_offset_y: 0.0
       safety:
-        # 仅针对原始 PGM；侵入面积和深度必须同时达标。
-        static_overlap_max_ratio: 0.04
-        static_overlap_max_depth: 0.06
+        # 仅针对原始 PGM；侵入面积和深度必须同时达标。与仿真一致，优先保证窄口通行。
+        static_overlap_max_ratio: 0.15
+        static_overlap_max_depth: 0.20
         # 实车动态障碍边缘容差，须依据传感器及足迹标定设置。
         dynamic_edge_overlap_tolerance: 0.15
-        footprint_length: 0.50
-        footprint_width: 0.50
+        # 矩形尺寸仅作兼容回退，正常检查使用下方 CAD 多边形。
+        footprint_length: 0.624351
+        footprint_width: 0.624351
         footprint_margin: 0.05
-        # 多边形为实测车体轮廓；矩形余量仅用于缺少多边形的兼容配置。
-        footprint_points: [-0.25, -0.25, 0.25, -0.25, 0.25, 0.25, -0.25, 0.25]
+        footprint_points: [0.10517338, 0.31217536, -0.10117875, 0.31217536, -0.21156659, 0.29764252, -0.23081877, 0.29248392, -0.24058599, 0.2884382, -0.25211314, 0.281783, -0.25965009, 0.2759997, -0.27789549, 0.25775429, -0.28024036, 0.25469839, -0.29125801, 0.23561527, -0.29348014, 0.23025058, -0.29766624, 0.21462785, -0.31217536, 0.10442012, -0.31217536, -0.10019518, -0.29700846, -0.21539924, -0.29237356, -0.23269691, -0.28989991, -0.23866884, -0.28382959, -0.24918294, -0.27588549, -0.25953588, -0.25764009, -0.27778129, -0.25339185, -0.28104108, -0.23689472, -0.2905657, -0.22842728, -0.29407303, -0.21248534, -0.29834466, -0.10743075, -0.31217536, 0.10742292, -0.31217536, 0.21748776, -0.29768505, 0.22376513, -0.29600303, 0.23880319, -0.28977406, 0.24929719, -0.28371535, 0.25965009, -0.27577129, 0.27789549, -0.25752589, 0.28024043, -0.2544699, 0.29125799, -0.23538693, 0.29348013, -0.23002222, 0.29766624, -0.21439943, 0.31217536, -0.10419173, 0.31217536, 0.10042359, 0.29700846, 0.21562762, 0.29237356, 0.2329253, 0.28989991, 0.23889723, 0.28382955, 0.24941139, 0.27588549, 0.25976429, 0.25764022, 0.27800957, 0.25457972, 0.28035797, 0.23847687, 0.28965495, 0.22681878, 0.29448389, 0.21451807, 0.29777986]
         sample_dt: 0.05
         map_timeout: 0.50
         future_tolerance: 0.05
@@ -285,7 +287,7 @@ planner_server:
         optimizer_failure_cache_reuse_max_duration: 2.00
       performance:
         enable: true
-        print_enable: true
+        print_enable: false
         detailed_csv_enable: false
         odom_sub_debug_enable: false
         minco_csv_path: /tmp/rm27_minco_planner_reality.csv
@@ -321,7 +323,7 @@ planner_server:
           update_period_ms: 20
         cloud_filter:
           enable: true
-          z_offset: -0.55
+          z_offset: -0.45
           position_frame: base_link
           # 先变换至底盘坐标系再滤除自身点云，使滤波框随车体转动。
           filter_mode: transform_cloud
@@ -333,9 +335,20 @@ planner_server:
           log_stats: false
           publish_visualization: true
           visualization_topic: /rog_map/self_filter_box
+          # 实车保留略大于仿真的余量，吸收加工和装配公差。
           box_padding: 0.02
-          position: {x: 0.0, y: 0.0, z: 0.05}
-          box_size: {x: 0.34, y: 0.24, z: 0.14}
+          position: {x: 0.0, y: 0.0, z: 0.040}
+          box_size: {x: 0.62, y: 0.62, z: 0.24}
+          # 底盘框随 base_link，云台框随 gimbal_roll 转动；需要云台关节 TF。
+          positions:
+            x: [0.0, 0.151083]
+            y: [0.0, -0.064732]
+            z: [0.040, -0.000066]
+          box_frames: [base_link, gimbal_roll]
+          box_sizes:
+            x: [0.62, 0.246119]
+            y: [0.62, 0.297858]
+            z: [0.24, 0.125430]
         raycasting:
           enable: true
           batch_update_size: 1
@@ -380,7 +393,7 @@ planner_server:
           ground_connectivity_quantile: 0.20
           ground_connectivity_quantile_lateral_radius: 0.15
           ground_connectivity_quantile_min_samples: 3
-          ground_connectivity_fit_residual_tolerance: 0.05
+          ground_connectivity_fit_residual_tolerance: 0.08
           # 没有先验高程时，支撑缺口填补不生效。
           observed_ground_support_bridge_enable: false
           observed_ground_support_bridge_min_neighbors: 3
@@ -388,32 +401,37 @@ planner_server:
           observed_ground_support_bridge_hysteresis_count: 3
           # 补偿当前足迹内的零命中近场盲区；窗口随车移动，实测占用不清除。
           clear_robot_footprint_unknown: true
-          robot_footprint_clear_length: 0.70
-          robot_footprint_clear_width: 0.70
-          # 将基于 IMU 位姿的补偿窗口移回底盘中心；偏移须与实车安装外参一致。
+          robot_footprint_clear_length: 0.82
+          robot_footprint_clear_width: 0.82
+          # 窗口以 base_link 为中心，偏移为零。
           robot_footprint_clear_offset_x: 0.0
-          robot_footprint_clear_offset_y: 0.20
+          robot_footprint_clear_offset_y: 0.0
+          # 地形与车辆层地面使用底盘姿态，避免云台转动和倾斜干扰。
+          robot_pose_frame: base_link
+          sensor_mount_rpy: [0.0, 0.0, 0.0]
           # 该近场填补依赖先验高程，无高程模式保持关闭；当前足迹补偿独立生效。
           near_field_prior_fill_enable: false
-          near_field_prior_fill_length: 1.20
-          near_field_prior_fill_width: 1.20
-          robot_origin_to_ground: 0.28
+          # 半宽须覆盖 CAD 足迹、前沿速度制动距离与一格栅格。
+          near_field_prior_fill_length: 1.50
+          near_field_prior_fill_width: 1.50
+          # base_link 原点到接地面的高度（轮半径），单位：米。
+          robot_origin_to_ground: 0.080
           vehicle_height: 0.20
           headroom_margin: 0.00
           # 实测表面上下各保留半体素高度余量。
-          headroom_voxel_inset_fraction: 0.5
-          body_bottom_clearance: 0.04
+          headroom_voxel_inset_fraction: 0.0
+          body_bottom_clearance: 0.03
           # 先用足迹内薄地面回波校准切平面，足迹外收紧种子高度容差；台阶和坡度限制仍生效。
           ground_seed_tolerance: 0.18
-          ground_connectivity_hold_time: 1.2
+          ground_connectivity_hold_time: 2.0
           # 顶部回波对应的局部地面搜索半径，单位：米。
-          overhead_ground_search_radius: 0.60
+          overhead_ground_search_radius: 1.00
           overhead_ground_history_time: 2.0
           max_ground_height_delta: 0.35
-          max_ground_step: 0.08
+          max_ground_step: 0.10
           max_ground_slope_deg: 28.0
           ground_seed_radius: 2.50
-          min_headroom_known_ratio: 0.15
+          min_headroom_known_ratio: 0.10
           # 实测顶部下边界须高于车高与净空余量之和；空列使用独立覆盖门槛。
           min_observed_overhead_headroom_known_ratio: 0.0
           clearance_unknown_as_occupied: false
@@ -425,13 +443,14 @@ planner_server:
           passable_cost: 50
           passable_as_free: true
           hysteresis_enable: true
-          hysteresis_count: 2
-          obstacle_hold_time: 1.00
+          hysteresis_count: 1
+          # 地形障碍保持时间；实车保留少量时间抑制传感器噪声闪烁。
+          obstacle_hold_time: 0.30
           # 短暂零命中时复用已验证净空；新占用回波立即覆盖保持结果。
-          clearance_dropout_hold_time: 0.80
-          # 实车缺口填补默认关闭，需验证薄动态障碍的检出能力后再启用。
-          clearance_hole_fill_enable: false
-          clearance_hole_fill_max_width: 0.05
+          clearance_dropout_hold_time: 1.5
+          # 与仿真一致；仅在 require_ground_support=true 时生效。
+          clearance_hole_fill_enable: true
+          clearance_hole_fill_max_width: 0.20
           mask_filter_en: true
           fill_occ_min: 7
           denoise_occ_max: 0
@@ -441,21 +460,23 @@ planner_server:
             background_voxel: 0.04
             background_distance: 0.15
             # 吸收测绘及配准的小偏差，减少洞口边缘静态残差误报，单位：米。
-            surface_distance: 0.08
+            surface_distance: 0.12
             normal_angle_deg: 45.0
             # PGM 黑区边缘的静态残差过滤范围；不改变原始 PGM 足迹检查，单位：米。
-            prior_boundary_distance: 0.10
+            prior_boundary_distance: 0.20
             static_surface_radius: 0.50
-            static_surface_distance: 0.10
+            static_surface_distance: 0.15
             static_surface_min_support: 3
             static_surface_max_curvature: 0.10
             # 滤除先验行驶面以下的坡台回波；缺少高程证据本身不拦停。
-            ground_surface_tolerance: 0.05
-            min_points: 5
+            ground_surface_tolerance: 0.08
+            # 实车 MID360 比仿真点云稀疏，点数门槛取仿真 20 与原实车 5 之间。
+            min_points: 10
+            min_span: 0.30
             hold_time: 2.0
             max_range: 8.0
             padding: 0.10
-            min_extent: 0.60
+            min_extent: 0.45
           prior_map:
             enable: true
             frame_id: map
@@ -488,7 +509,7 @@ planner_server:
           scenario: reality
           variant: active
           csv_flush_every_n: 30
-          print_enable: true
+          print_enable: false
           summary_rate: 1.0
           dirty_column_enable: true
           dirty_full_ratio: 0.30
@@ -501,8 +522,8 @@ planner_server:
           rate: 5.0
           range: [10.0, 10.0, 2.0]
       corridor:
-        # 0.50 米方形车体的外接半径，仅作兼容回退。
-        robot_radius: 0.36
+        # CAD 足迹外接半径，仅用于备用走廊；主要静态检查采用车体多边形。
+        robot_radius: 0.379036
         extra_margin: 0.05
       smac_2d:
         # 全局膨胀代价的线性权重，优先保留动态障碍绕行距离。
@@ -519,38 +540,44 @@ planner_server:
         shortcut_peak_cost_slack: 10.0
         shortcut_mean_cost_slack: 5.0
         # 观测前沿的短轨迹速度上限；到前沿停车验证，随观测推进再延长。
-        observed_prefix_max_velocity: 0.60
+        observed_prefix_max_velocity: 0.70
       hot_start:
         # 热启动的位置跟踪容差，单位：米。
-        tracking_error_base: 0.30
-        velocity_error_threshold: 0.35
+        tracking_error_base: 0.40
+        velocity_error_threshold: 0.45
         direction_cosine_threshold: 0.35
       minco_optimizer:
         opt_freq: 20.0
         # 限制规划失败重试频率，不降低独立安全监视频率。
         failed_replan_retry_period: 0.25
-        successful_replan_period: 0.50
+        successful_replan_period: 0.35
         # 必须小于 Nav2 到点距离容差，避免内部状态提前停车。
         traj_goal_tolerance: 0.08
         # 全向平移跟踪目标朝向，不随路径切线强制转动。
         enable_yaw_opt: true
-        safe_dist: 0.30
+        # 软代价引导路径居中；硬碰撞仍使用完整多边形。
+        safe_dist: 0.35
         # 多边形已覆盖车体，设为 0 避免重复径向膨胀。
         collision_dist: 0.0
         # 局部前瞻距离，无需单次雷达观测覆盖整条路线，单位：米。
-        lookahead_dist: 1.5
+        lookahead_dist: 2.0
         max_velocity: 1.0
+        # 仅对近障段限速，并向邻段传播必要制动；完整足迹检查仍生效。
+        segment_obstacle_slowdown: true
+        obstacle_slowdown_distance: 0.45
+        # 按仿真 1.35/1.8 的比例缩放到实车速度上限。
+        obstacle_max_velocity: 0.75
         max_acceleration: 0.8
         # 滚动轨迹末端速度比例，须与最大速度及前沿速度限制匹配。
-        terminal_velocity_ratio: 0.60
+        terminal_velocity_ratio: 0.70
         terminal_tangent_lookahead: 0.30
         # 轨迹时长上限，允许坡面动态重定时后的有限延长，单位：秒。
-        max_trajectory_duration: 15.0
+        max_trajectory_duration: 20.0
         max_yaw_dot: 0.8
-        turn_angle_deadzone: 0.10
-        turn_angle_saturation: 0.80
-        min_turn_vel: 0.20
-        decay_power: 1.6
+        turn_angle_deadzone: 0.20
+        turn_angle_saturation: 1.57
+        min_turn_vel: 0.40
+        decay_power: 1.0
         time_allocation_iters: 15
         smooth_eps: 0.01
         integral_res: 16
@@ -560,11 +587,15 @@ planner_server:
         penalty_weight_pos: 50000.0
         penalty_weight_vel: 1500.0
         penalty_weight_acc: 1500.0
-        penalty_weight_att: 100.0
-        guide_lateral_weight: 1000.0
-        guide_lateral_tolerance: 0.03
-        obstacle_slowdown_distance: 0.0
-        obstacle_max_velocity: 1.0
+        # 约束多项式贴近已检查的引导点，减少洞口切角。
+        penalty_weight_att: 800.0
+        # 给轨迹留出亚栅格平滑空间，完整足迹仍按原门限验证。
+        guide_lateral_weight: 100000.0
+        guide_lateral_tolerance: 0.025
+        # 引导线两侧分别按全局代价地图检查横移空间，单位：米。
+        guide_lateral_max_tolerance: 0.20
+        # 对轨迹经过的膨胀代价按弧长积分。
+        inflation_cost_weight: 900.0
         penalty_weight_time_barrier: 50.0
       recovery_server:
         fail_threshold: 3
@@ -726,7 +757,9 @@ point_lio:
       max_points_per_voxel: 64
       gravity: [0.0, 0.0, -9.81]  # 世界系 SI 重力；acc_norm=1.0 将原始 g 单位转换为 m/s²。
       gravity_init: [0.0, 0.0, -9.81]  # 世界系 SI 重力；acc_norm=1.0 将原始 g 单位转换为 m/s²。
-      extrinsic_T: [-0.011, -0.02329, 0.04412]  # MID360 内部雷达相对 IMU 的外参，不是底盘安装外参。
+      # MID360 内部雷达相对 IMU 的外参 [-0.011,-0.02329,0.04412]，不是底盘安装外参；
+      # 驱动 JSON 以 roll -30° 同时旋转点云和 IMU，故此平移须在旋转后坐标系表达：Rx(-30°)·T。
+      extrinsic_T: [-0.011, 0.00189, 0.04985]
       extrinsic_R: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
 
     odometry:
@@ -758,7 +791,8 @@ sensor_scan_generation:
     use_sim_time: false
     lidar_frame: "left_mid360"
     base_frame: "base_footprint"
-    robot_base_frame: "gimbal_yaw"
+    # /odometry 输出底盘位姿，供 MINCO 控制器与规划器使用。
+    robot_base_frame: "base_footprint"
 
 terrain_analysis:
   ros__parameters:
@@ -980,7 +1014,7 @@ rm27_backend:
     storage.disk_mb: 1024  # 每次记录的保守磁盘配额，单位 MiB；满后报错停止存盘。
     storage.directory: ""  # 空值关闭存盘；非空时自动创建唯一 run 子目录。
     output.frame: rm27_graph  # 未锚定先验地图时的旁路坐标系前缀，附加段编号；锚定后输出 map 系，均不广播 TF。
-    constraint.mode: prior_map  # 全局约束：prior_map 先验地图配准，loop 出生位姿锚定+Scan Context 回环，odometry 仅里程计（仅旁路）。导航 launch 未传 localization_mode 时使用此值，显式传参优先；先验地图与回环互斥。
+    constraint.mode: odometry  # 全局约束：prior_map 先验地图配准，loop 出生位姿锚定+Scan Context 回环，odometry 仅里程计（仅旁路）。导航 launch 未传 localization_mode 时使用此值，显式传参优先；先验地图与回环互斥。
     prior_map.gravity_aligned: true  # 地图与 camera_init 重力对齐；点到面优化内固定 roll/pitch，保留平移和偏航。
     recovery.navigation_grid: ""  # 导航地图 YAML；正常导航 launch 自动传入并核对 YAML/图像哈希。
     recovery.map_bundle: ""  # 离线地图包目录；空值使用 prior_map.file 加 .rm27 后缀。
@@ -1059,7 +1093,7 @@ rm27_backend:
     scan_context.num_sectors: 90  # Scan Context 方位扇区数，每扇区 4°。
     scan_context.max_radius: 80.0  # 描述子覆盖的最大水平半径，单位 m。
     scan_context.downsample: 0.6  # 描述子输入体素边长，单位 m。
-    scan_context.lidar_height: 0.35  # 编码高度时加到 z 上的 IMU 离地高度，单位 m；实车待测量，暂用 z-localization 默认
+    scan_context.lidar_height: 0.21  # 编码高度时加到 z 上的 IMU 离地高度，单位 m；按 URDF 0.08+0.13 推算，上车后实测复核。
     scan_context.augment_count: 3  # 每帧描述子数（含原始），其余为横向平移增广。
     scan_context.lateral_shift: 2.0  # 增广横向平移步长，单位 m。
     scan_context.exclude_recent: 15  # 检索时排除的最近关键帧数。
