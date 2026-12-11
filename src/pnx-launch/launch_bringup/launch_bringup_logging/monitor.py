@@ -122,7 +122,7 @@ class Monitor(Node):
         self.metrics = file_logger(run / "metrics.jsonl", 8 << 20)
         self.source = meta["localization_source"]
         self.minco = meta["navigation_mode"] == "minco"
-        self.backend = self.source in ("loop", "prior_map")
+        self.backend = self.source in ("loop", "prior_map", "odometry")
         self.view = {
             "LOC": "WAITING" if self.backend else self.source.upper(),
             "PLAN": "WAITING" if self.minco else "LEGACY",

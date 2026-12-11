@@ -136,7 +136,7 @@ def generate_launch_description():
         "localization_mode",
         default_value="auto",
         description="Backend global constraint for Point-LIO navigation: auto (use "
-        "rm27_backend constraint.mode from params_file), prior_map, or loop",
+        "rm27_backend constraint.mode from params_file), prior_map, loop, or odometry",
     )
 
     start_point_lio_node = Node(
@@ -249,10 +249,9 @@ def generate_launch_description():
             # 未显式传参时沿用所选参数文件（含仿真 world profile 合并结果）的 constraint.mode。
             mode = str(backend.get("constraint.mode", "prior_map")).strip().lower()
             source = "params_file rm27_backend constraint.mode"
-        if mode not in {"prior_map", "loop"}:
+        if mode not in {"prior_map", "loop", "odometry"}:
             raise ValueError(
-                f"navigation needs backend mode prior_map or loop, got '{mode}' from {source}; "
-                "odometry is a bypass-only mode. Set constraint.mode or pass localization_mode:=...")
+                f"navigation needs backend mode prior_map, loop, or odometry, got '{mode}' from {source}")
         if mode == "loop":
             # 方案 A：出生位姿把首段图建在 map 系，回环抑制漂移；地图包只提供 ROG 背景。
             if backend.get("startup_pose.enabled") is not True:
@@ -261,6 +260,10 @@ def generate_launch_description():
                     "and a measured startup_pose.map_from_base (map<-base_footprint spawn pose) "
                     "in the selected params file or world profile")
             overrides = {"prior_map.file": prior_pcd_file, "constraint.mode": "loop",
+                         "output.publish_tf": True}
+        elif mode == "odometry":
+            # 纯前端里程计模式：只跑前端 Point-LIO，不进行先验地图配准或回环，直接发布 map→odom。
+            overrides = {"prior_map.file": prior_pcd_file, "constraint.mode": "odometry",
                          "output.publish_tf": True}
         else:
             # 预处理地图包默认位于 prior_pcd_file + .rm27，也可由 YAML 显式指定。

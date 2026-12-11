@@ -270,8 +270,8 @@ def generate_launch_description():
         "localization_mode",
         default_value="auto",
         description="Point-LIO backend localization: auto (default; uses rm27_backend "
-        "constraint.mode from the params file), prior_map, or loop (startup-pose anchor + "
-        "loop closure; needs startup_pose)",
+        "constraint.mode from the params file), prior_map, loop (startup-pose anchor + "
+        "loop closure; needs startup_pose), or odometry (pure Point-LIO frontend + map->odom TF)",
     )
 
     declare_navigation_mode_cmd = DeclareLaunchArgument(

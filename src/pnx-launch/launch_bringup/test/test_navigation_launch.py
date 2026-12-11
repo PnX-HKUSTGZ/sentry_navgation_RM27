@@ -196,11 +196,13 @@ def test_slam_toolbox_owns_dynamic_map_to_odom_transform():
     library_path = additional_env["LD_LIBRARY_PATH"]
     assert library_path.split(":", maxsplit=1)[0].startswith("/usr/lib/")
 
-    reality_params = yaml.safe_load(
-        (BRINGUP_DIR / "config" / "reality" / "nav2_params.yaml").read_text()
-    )
-    slam_params = reality_params["slam_toolbox"]["ros__parameters"]
-    assert slam_params["transform_publish_period"] == pytest.approx(0.05)
+    # slam:=true 时 map→odom 只能由 slam_toolbox 发布，两种部署都不能关闭。
+    for deployment in ("reality", "simulation"):
+        params = yaml.safe_load(
+            (BRINGUP_DIR / "config" / deployment / "nav2_params.yaml").read_text()
+        )
+        slam_params = params["slam_toolbox"]["ros__parameters"]
+        assert slam_params["transform_publish_period"] == pytest.approx(0.05)
 
 
 @pytest.mark.parametrize(
@@ -1394,12 +1396,15 @@ def _bringup_contract(monkeypatch, **overrides):
 
 def test_bringup_validates_localization_mode(monkeypatch):
     _bringup_contract(monkeypatch, use_ground_truth_odom="false", localization_mode="loop")
+    _bringup_contract(monkeypatch, use_ground_truth_odom="false", localization_mode="odometry")
     _bringup_contract(monkeypatch, use_ground_truth_odom="false")  # 未声明时为 auto
     _bringup_contract(monkeypatch, use_ground_truth_odom="true", localization_mode="auto")  # GT 不启动后端，auto 不冲突
-    with pytest.raises(RuntimeError, match="prior_map, loop"):
-        _bringup_contract(monkeypatch, use_ground_truth_odom="false", localization_mode="odometry")
+    with pytest.raises(RuntimeError, match="prior_map, loop, odometry"):
+        _bringup_contract(monkeypatch, use_ground_truth_odom="false", localization_mode="invalid_mode")
     with pytest.raises(RuntimeError, match="mutually exclusive"):
         _bringup_contract(monkeypatch, use_ground_truth_odom="true", localization_mode="loop")
+    with pytest.raises(RuntimeError, match="mutually exclusive"):
+        _bringup_contract(monkeypatch, use_ground_truth_odom="true", localization_mode="odometry")
 
 
 def _backend_parameters(monkeypatch, params_file, mode):
@@ -1441,21 +1446,41 @@ def test_localization_launch_rejects_loop_without_startup_pose(monkeypatch):
         _backend_parameters(monkeypatch, BRINGUP_DIR / "config/reality/minco_params.yaml", "loop")
 
 
+@pytest.mark.parametrize(
+    "filename,expected_mode",
+    [("nav2_params.yaml", "prior_map"), ("minco_params.yaml", "odometry")],
+)
+def test_reality_profiles_resolve_backend_with_tf_in_auto_mode(
+    monkeypatch, filename, expected_mode
+):
+    resolved = _backend_parameters(
+        monkeypatch, BRINGUP_DIR / "config" / "reality" / filename, "auto"
+    )
+    assert resolved["constraint.mode"] == expected_mode
+    assert resolved["output.publish_tf"] is True
+    if expected_mode == "prior_map":
+        assert "recovery.navigation_grid" in resolved
+    else:
+        assert "recovery.navigation_grid" not in resolved
+
+
 def test_localization_launch_auto_mode_follows_params_yaml(monkeypatch, tmp_path):
     simulation = load_launch(SIMULATION_LAUNCH_FILE, "rm27_sim_profile_for_auto")
     resolved = Path(simulation._apply_world_profile(
         str(BRINGUP_DIR / "config/simulation/minco_params.yaml"), "RMUC2027"))
     configuration = yaml.safe_load(resolved.read_text())
-    for mode in ("loop", "prior_map"):
+    for mode in ("loop", "prior_map", "odometry"):
         configuration["rm27_backend"]["ros__parameters"]["constraint.mode"] = mode
         path = tmp_path / f"{mode}.yaml"
         path.write_text(yaml.safe_dump(configuration))
-        assert _backend_parameters(monkeypatch, path, "auto")["constraint.mode"] == mode
+        auto_params = _backend_parameters(monkeypatch, path, "auto")
+        assert auto_params["constraint.mode"] == mode
+        assert auto_params["output.publish_tf"] is True
         # 显式启动参数仍优先于 YAML。
-        other = "prior_map" if mode == "loop" else "loop"
+        other = "prior_map" if mode != "prior_map" else "odometry"
         assert _backend_parameters(monkeypatch, path, other)["constraint.mode"] == other
-    configuration["rm27_backend"]["ros__parameters"]["constraint.mode"] = "odometry"
-    path = tmp_path / "odometry.yaml"
+    configuration["rm27_backend"]["ros__parameters"]["constraint.mode"] = "invalid_mode"
+    path = tmp_path / "invalid.yaml"
     path.write_text(yaml.safe_dump(configuration))
-    with pytest.raises(ValueError, match="bypass-only"):
+    with pytest.raises(ValueError, match="prior_map, loop, or odometry"):
         _backend_parameters(monkeypatch, path, "auto")

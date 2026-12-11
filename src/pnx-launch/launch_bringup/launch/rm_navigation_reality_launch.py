@@ -46,6 +46,15 @@ def _validate_launch_contract(context, *args, **kwargs):
             "navigation topic contract. Omit the namespace argument and use its "
             "empty default instead."
         )
+    if _as_bool(
+        LaunchConfiguration("use_joint_state_pub", default="False").perform(context)
+    ) and not _as_bool(
+        LaunchConfiguration("use_robot_state_pub", default="True").perform(context)
+    ):
+        raise RuntimeError(
+            "use_joint_state_pub:=true requires use_robot_state_pub:=true so "
+            "robot_state_publisher can consume /joint_states and publish robot TF."
+        )
     slam = _as_bool(LaunchConfiguration("slam").perform(context))
     navigation_mode = LaunchConfiguration("navigation_mode").perform(context).lower()
     if navigation_mode not in {"legacy", "minco"}:
@@ -89,6 +98,7 @@ def generate_launch_description():
     use_respawn = LaunchConfiguration("use_respawn")
     rviz_config_file = LaunchConfiguration("rviz_config_file")
     use_robot_state_pub = LaunchConfiguration("use_robot_state_pub")
+    use_joint_state_pub = LaunchConfiguration("use_joint_state_pub")
     use_rviz = LaunchConfiguration("use_rviz")
     navigation_mode = LaunchConfiguration("navigation_mode")
     localization_mode = LaunchConfiguration("localization_mode")
@@ -171,6 +181,12 @@ def generate_launch_description():
         description="Whether to start the robot state publisher",
     )
 
+    declare_use_joint_state_pub_cmd = DeclareLaunchArgument(
+        "use_joint_state_pub",
+        default_value="False",
+        description="Whether to start joint_state_publisher with zero gimbal joint states",
+    )
+
     declare_rviz_config_file_cmd = DeclareLaunchArgument(
         "rviz_config_file",
         default_value=os.path.join(bringup_dir, "rviz", "nav2_default_view.rviz"),
@@ -191,8 +207,8 @@ def generate_launch_description():
         "localization_mode",
         default_value="auto",
         description="Point-LIO backend localization: auto (default; uses rm27_backend "
-        "constraint.mode from the params file), prior_map, or loop (startup-pose anchor + "
-        "loop closure; needs startup_pose)",
+        "constraint.mode from the params file), prior_map, loop (startup-pose anchor + "
+        "loop closure; needs startup_pose), or odometry (pure Point-LIO frontend + map->odom TF)",
     )
 
     declare_navigation_mode_cmd = DeclareLaunchArgument(
@@ -228,6 +244,7 @@ def generate_launch_description():
         launch_arguments={
             "namespace": namespace,
             "use_sim_time": use_sim_time,
+            "use_joint_state_pub": use_joint_state_pub,
         }.items(),
     )
 
@@ -286,6 +303,7 @@ def generate_launch_description():
     ld.add_action(declare_use_composition_cmd)
     ld.add_action(declare_rviz_config_file_cmd)
     ld.add_action(declare_use_robot_state_pub_cmd)
+    ld.add_action(declare_use_joint_state_pub_cmd)
     ld.add_action(declare_use_rviz_cmd)
     ld.add_action(declare_rviz_hardware_acceleration_cmd)
     ld.add_action(declare_use_respawn_cmd)

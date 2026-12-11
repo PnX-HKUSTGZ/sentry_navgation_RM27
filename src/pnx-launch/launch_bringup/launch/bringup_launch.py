@@ -68,12 +68,14 @@ def _validate_launch_contract(context):
         LaunchConfiguration("localization_mode", default="auto")
         .perform(context).strip().lower()
     )
-    if localization_mode not in {"auto", "prior_map", "loop"}:
-        raise RuntimeError("localization_mode must be one of: auto, prior_map, loop")
-    if localization_mode == "loop" and (slam or use_ground_truth):
+    if localization_mode not in {"auto", "prior_map", "loop", "odometry"}:
         raise RuntimeError(
-            "localization_mode:=loop selects the Point-LIO backend; it is mutually "
-            "exclusive with slam:=true and use_ground_truth_odom:=true."
+            "localization_mode must be one of: auto, prior_map, loop, odometry"
+        )
+    if localization_mode in {"loop", "odometry"} and (slam or use_ground_truth):
+        raise RuntimeError(
+            f"localization_mode:={localization_mode} selects the Point-LIO backend; it is "
+            "mutually exclusive with slam:=true and use_ground_truth_odom:=true."
         )
     if slam and navigation_mode != "legacy":
         raise RuntimeError(
@@ -246,8 +248,8 @@ def generate_launch_description():
         "localization_mode",
         default_value="auto",
         description="Point-LIO backend localization: auto (default; uses rm27_backend "
-        "constraint.mode from the params file), prior_map, or loop (startup-pose anchor + "
-        "loop closure; needs startup_pose)",
+        "constraint.mode from the params file), prior_map, loop (startup-pose anchor + "
+        "loop closure; needs startup_pose), or odometry (pure Point-LIO frontend + map->odom TF)",
     )
 
     declare_enable_legacy_terrain_cmd = DeclareLaunchArgument(

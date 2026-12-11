@@ -14,8 +14,11 @@
 #include <iomanip>
 #include <limits>
 #include <nav2_msgs/srv/clear_entire_costmap.hpp>
+#include <filesystem>
 #include <nav_msgs/msg/path.hpp>
 #include <pcl/common/transforms.h>
+#include <pcl/filters/voxel_grid.h>
+#include <pcl/io/pcd_io.h>
 #include <rclcpp/rclcpp.hpp>
 #include <rm27_localization_interfaces/msg/localization_status.hpp>
 #include <rm27_localization_interfaces/srv/reset_frontend.hpp>
@@ -344,11 +347,12 @@ public:
     if (!std::isfinite(reset_timeout_) || reset_timeout_ <= 0)
       throw std::invalid_argument("invalid reset timeout");
 
-    // 回环导航（方案 A）：出生位姿把首段图建在 map 系，回环只抑制漂移；没有出生锚不能授予导航 TF。
+    // 回环导航（方案 A）要求配置出生位姿；纯里程计导航（odometry + publish_tf）支持配置出生位姿或默认 map→odom=I。
     const bool loop_anchor_enabled = loop_enabled && startup_pose_enabled_;
-    if (publish_tf_ && !map_enabled && !loop_anchor_enabled)
+    odom_nav_enabled_ = (constraint_mode_ == "odometry") && publish_tf_;
+    if (publish_tf_ && !map_enabled && !loop_anchor_enabled && !odom_nav_enabled_)
       throw std::invalid_argument(
-          "navigation TF requires prior_map mode, or loop mode with "
+          "navigation TF requires prior_map mode, odometry mode, or loop mode with "
           "startup_pose.enabled=true");
     LoopAnchorConfig anchor_config;
     anchor_config.translation_std = declare_parameter(
@@ -393,24 +397,50 @@ public:
     store_ = std::make_unique<CloudStore>(s);
     if (loop_enabled)
       loop_ = std::make_unique<LoopCloser>(loop, sc, lm);
-    if (loop_anchor_enabled) {
-      loop_anchor_ = std::make_unique<LoopAnchor>(anchor_config);
-      loop_anchor_->setStartup(startup_map_base_);
-      // ROG 车辆层需要 map 系固定背景；只读地图包 map.pcd，不加载恢复视点、不核对导航栅格。
-      if (!map_file.empty()) {
-        try {
-          loop_background_ =
-              loadBundleBackground(bundle_, map_file, poseFromVector(map_transform));
-        } catch (const std::exception &e) {
-          loop_background_error_ = std::string("loop background unavailable: ") +
-                                   e.what() +
-                                   "; run tools/mapping/refresh_relocalization_bundle.py";
+    if (loop_anchor_enabled || odom_nav_enabled_) {
+      loop_anchor_ = std::make_unique<LoopAnchor>(
+          anchor_config, odom_nav_enabled_ ? "odometry" : "loop");
+      if (startup_pose_enabled_)
+        loop_anchor_->setStartup(startup_map_base_);
+      else
+        loop_anchor_->setIdentityOdomStartup();
+      const Pose map_from_pcd = poseFromVector(map_transform);
+      if (loop_anchor_enabled) {
+        // ROG 车辆层需要 map 系固定背景；回环模式只读地图包 map.pcd，不加载恢复视点、不核对导航栅格。
+        if (!map_file.empty()) {
+          try {
+            loop_background_ = loadBundleBackground(bundle_, map_file, map_from_pcd);
+          } catch (const std::exception &e) {
+            loop_background_error_ = std::string("loop background unavailable: ") +
+                                     e.what() +
+                                     "; run tools/mapping/refresh_relocalization_bundle.py";
+            RCLCPP_ERROR(get_logger(), "%s", loop_background_error_.c_str());
+          }
+        } else if (publish_tf_) {
+          loop_background_error_ =
+              "loop navigation requires prior_map.file for the ROG background";
           RCLCPP_ERROR(get_logger(), "%s", loop_background_error_.c_str());
         }
-      } else if (publish_tf_) {
-        loop_background_error_ =
-            "loop navigation requires prior_map.file for the ROG background";
-        RCLCPP_ERROR(get_logger(), "%s", loop_background_error_.c_str());
+      } else if (!map_file.empty()) {
+        // 纯里程计导航：优先使用预处理地图包 map.pcd；建完图尚未生成 .rm27 时可直接加载原始 PCD 供 ROG 背景层使用。
+        const std::filesystem::path manifest_path =
+            std::filesystem::path(bundle_) / "manifest.yaml";
+        if (std::filesystem::is_regular_file(manifest_path)) {
+          try {
+            loop_background_ = loadBundleBackground(bundle_, map_file, map_from_pcd);
+          } catch (const std::exception &e) {
+            RCLCPP_WARN(get_logger(),
+                        "Odometry navigation bundle '%s' unusable (%s); falling back to raw PCD '%s'",
+                        bundle_.c_str(), e.what(), map_file.c_str());
+          }
+        }
+        if (!loop_background_ && std::filesystem::is_regular_file(map_file)) {
+          loop_background_ = loadRawPcdBackground(map_file, map_from_pcd, mc.map_voxel);
+        } else if (!loop_background_) {
+          RCLCPP_WARN(get_logger(),
+                      "Odometry navigation: prior PCD '%s' not found; /prior_pcd_map will not be published",
+                      map_file.c_str());
+        }
       }
     }
     tf_buffer_ = std::make_unique<tf2_ros::Buffer>(get_clock());
@@ -527,10 +557,56 @@ private:
   }
   /// 地图已准备好才允许配准提交；加载失败保持未定位，导航许可关闭。
   bool mapMode() const { return localizer_ && localizer_->ready(); }
-  /// 回环导航模式下当前图段是否由出生/连续/人工锚建在 map 系。
+  /// 纯里程计导航可直接从原始 PCD 生成 map 系背景点云，省去离线生成 .rm27 地图包。
+  Cloud::Ptr loadRawPcdBackground(const std::string &pcd_path,
+                                  const Pose &map_from_pcd, double voxel) {
+    pcl::PointCloud<pcl::PointXYZ> raw;
+    if (pcl::io::loadPCDFile(pcd_path, raw) != 0 || raw.empty()) {
+      RCLCPP_WARN(get_logger(), "Odometry navigation failed to load raw PCD '%s'",
+                  pcd_path.c_str());
+      return nullptr;
+    }
+    auto cloud = std::make_shared<Cloud>();
+    cloud->reserve(raw.size());
+    for (const auto &p : raw) {
+      if (std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z)) {
+        pcl::PointXYZI q;
+        q.x = p.x;
+        q.y = p.y;
+        q.z = p.z;
+        q.intensity = 0.0f;
+        cloud->push_back(q);
+      }
+    }
+    if (cloud->empty())
+      return nullptr;
+    if (!map_from_pcd.matrix().isApprox(Pose::Identity().matrix(), 1e-7)) {
+      auto aligned = std::make_shared<Cloud>();
+      pcl::transformPointCloud(*cloud, *aligned, map_from_pcd.matrix().cast<float>());
+      cloud = aligned;
+    }
+    if (voxel > 0.0 && cloud->size() > 200000) {
+      pcl::VoxelGrid<pcl::PointXYZI> filter;
+      filter.setInputCloud(cloud);
+      const float leaf = static_cast<float>(std::max(voxel, 0.05));
+      filter.setLeafSize(leaf, leaf, leaf);
+      auto filtered = std::make_shared<Cloud>();
+      filter.filter(*filtered);
+      if (!filtered->empty())
+        cloud = filtered;
+    }
+    RCLCPP_INFO(get_logger(),
+                "Odometry navigation loaded raw PCD background '%s' (%zu points)",
+                pcd_path.c_str(), cloud->size());
+    return cloud;
+  }
+  /// 回环或纯里程计导航模式下当前图段是否由锚点建在 map 系。
   bool loopAnchored() const {
-    // 导航输出还要求 ROG 背景已加载；独立旁路运行只需坐标锚定即可标注 map 系。
-    return loop_anchor_ && (loop_background_ || !publish_tf_) && manager_->latest() &&
+    // 回环导航要求 ROG 背景已加载；纯里程计导航或独立旁路运行只需坐标锚定即可输出 map 系。
+    const bool background_ok = odom_nav_enabled_
+        ? loop_background_error_.empty()
+        : (bool(loop_background_) || !publish_tf_);
+    return loop_anchor_ && background_ok && manager_->latest() &&
            loop_anchor_->anchored(manager_->segment());
   }
   /// 是否存在可授予导航输出的定位来源（先验地图或回环锚）。
@@ -752,11 +828,13 @@ private:
                            map_base * world_base.inverse());
       loop_hint_.reset();
       manager_->breakSegment();
-      loop_->syncSegment(manager_->segment());
+      if (loop_)
+        loop_->syncSegment(manager_->segment());
       last_trusted_base_.reset();
       clearPendingNavigation();
       RCLCPP_WARN(get_logger(),
-                  "Loop navigation re-anchored by /initialpose (not map-verified)");
+                  "%s navigation re-anchored by /initialpose (not map-verified)",
+                  constraint_mode_.c_str());
     } catch (const tf2::TransformException &e) {
       if (std::chrono::duration<double>(std::chrono::steady_clock::now() -
                                         loop_hint_received_)
@@ -792,8 +870,8 @@ private:
                                   : std::numeric_limits<double>::infinity();
     loop_anchor_->frontendReset(last.identity, *last_trusted_base_, last.stamp_ns,
                                 speed, angular);
-    RCLCPP_WARN(get_logger(), "Frontend identity changed in loop navigation: %s",
-                loop_anchor_->reason().c_str());
+    RCLCPP_WARN(get_logger(), "Frontend identity changed in %s navigation: %s",
+                constraint_mode_.c_str(), loop_anchor_->reason().c_str());
   }
   /// 图异常断段前记录连续锚；前端身份不变时世界系连续，可沿用最后可信 map←world。
   void rememberLoopContinuity() {
@@ -1131,7 +1209,8 @@ private:
       m.generation = manager_->segment();
     }
     m.segment = manager_->segment();
-    m.map_ready = (localizer_ && localizer_->ready()) || bool(loop_background_);
+    m.map_ready = (localizer_ && localizer_->ready()) || bool(loop_background_) ||
+                  (odom_nav_enabled_ && loop_background_error_.empty());
     m.global_trusted = navigationOutputTrusted();
     m.tf_published = publish_tf_ && tf_current_ && last_tf_stamp_ > 0;
     m.frozen = navigationSource() && !stateTrusted() &&
@@ -1415,19 +1494,22 @@ private:
           return;
         }
       }
-      // 回环导航：新段首帧必须带 map 系锚；无锚时不建图，保持冻结输出并等待人工位姿。
+      // 回环/纯里程计导航：新段首帧必须带 map 系锚；无锚时不建图，保持冻结输出并等待 TF 或人工位姿。
       if (loop_anchor_ && !manager_->latest() && manager_->shouldCreate(f)) {
-        std::optional<Pose> world_base;
-        if (loop_anchor_->needsWorldBase()) {
+        std::optional<Pose> world_ref;
+        if (loop_anchor_->needsWorldBase() || loop_anchor_->needsWorldOdom()) {
+          const std::string &target_frame =
+              loop_anchor_->needsWorldBase() ? base_frame_ : odom_frame_;
           try {
-            world_base = Pose(tf2::transformToEigen(tf_buffer_->lookupTransform(
-                sensor_world_frame_, base_frame_,
+            world_ref = Pose(tf2::transformToEigen(tf_buffer_->lookupTransform(
+                sensor_world_frame_, target_frame,
                 rclcpp::Time(f.stamp_ns, get_clock()->get_clock_type()))));
           } catch (const tf2::TransformException &e) {
-            RCLCPP_DEBUG(get_logger(), "Waiting for startup base TF: %s", e.what());
+            RCLCPP_DEBUG(get_logger(), "Waiting for startup %s TF: %s",
+                         target_frame.c_str(), e.what());
           }
         }
-        recovery_prior = loop_anchor_->firstPrior(f, world_base);
+        recovery_prior = loop_anchor_->firstPrior(f, world_ref);
         if (!recovery_prior) {
           if (last_trusted_base_)
             publishNavigation(f, last_output_pose_.value_or(Pose::Identity()));
@@ -1715,6 +1797,7 @@ private:
   bool map_failure_logged_ = false;
   std::string bundle_, odom_frame_, base_frame_;
   bool startup_pose_enabled_ = false;
+  bool odom_nav_enabled_ = false;
   Pose startup_map_base_ = Pose::Identity();
   bool publish_tf_ = false, tf_current_ = false, startup_hint_sent_ = false,
        background_published_ = false;

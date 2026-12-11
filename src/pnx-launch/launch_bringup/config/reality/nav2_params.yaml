@@ -122,7 +122,9 @@ point_lio:
       max_points_per_voxel: 64
       gravity: [0.0, 0.0, -9.81]  # 世界系 SI 重力；acc_norm=1.0 将原始 g 单位转换为 m/s²。
       gravity_init: [0.0, 0.0, -9.81]  # 世界系 SI 重力；acc_norm=1.0 将原始 g 单位转换为 m/s²。
-      extrinsic_T: [ -0.011, -0.02329, 0.04412 ]        # MID360 internal LiDAR pose in IMU frame, not base_link mounting
+      # MID360 内部雷达相对 IMU 的外参 [-0.011,-0.02329,0.04412]，不是底盘安装外参；
+      # 驱动 JSON 以 roll +30° 同时旋转点云和 IMU，故此平移须在旋转后坐标系表达：Rx(+30°)·T。
+      extrinsic_T: [-0.011, -0.04223, 0.02656]
       extrinsic_R: [ 1.0, 0.0, 0.0,
                      0.0, 1.0, 0.0,
                      0.0, 0.0, 1.0 ]
@@ -217,6 +219,7 @@ fake_vel_transform:
     localization_guard_enabled: true  # 后端定位不可信时停车，恢复后等待新规划；GT/SLAM 启动关闭。
     localization_timeout: 0.5  # 定位 heartbeat 与有效位姿的新鲜度上限，秒。
     use_sim_time: False
+    use_latest_odom_for_cmd: True
     # loam_interface publishes this compensated real-robot odometry topic.
     # The old /odometry alias is not produced by the reality launch.
     odom_topic: "lidar_odometry"
@@ -370,7 +373,7 @@ controller_server:
       plugin: "pb_omni_pid_pursuit_controller::OmniPidPursuitController"
       translation_kp: 2.0
       translation_ki: 0.0
-      translation_kd: 0.3
+      translation_kd: 0.05
       enable_rotation: false
       rotation_kp: 3.0
       rotation_ki: 0.1
@@ -379,16 +382,16 @@ controller_server:
       min_max_sum_error: 1.0
       lookahead_dist: 2.0
       use_velocity_scaled_lookahead_dist: true
-      lookahead_time: 0.6
-      min_lookahead_dist: 0.25
-      max_lookahead_dist: 0.8
-      use_interpolation: false
+      lookahead_time: 0.8
+      min_lookahead_dist: 0.50
+      max_lookahead_dist: 1.20
+      use_interpolation: true
       use_rotate_to_heading: false
       use_rotate_to_heading_treshold: 0.1
-      min_approach_linear_velocity: 0.05
-      approach_velocity_scaling_dist: 1.0
-      v_linear_min: -1.5
-      v_linear_max: 1.5
+      min_approach_linear_velocity: 0.25
+      approach_velocity_scaling_dist: 0.6
+      v_linear_min: -1.0
+      v_linear_max: 1.0
       v_angular_min: -1.5
       v_angular_max: 1.5
       curvature_min: 0.4                                # 低曲率阈值，低于此值不减速。

@@ -22,6 +22,7 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction
+from launch.conditions import IfCondition
 from launch.substitutions import Command, LaunchConfiguration
 from launch_ros.actions import Node, PushRosNamespace, SetRemap
 
@@ -35,6 +36,7 @@ def generate_launch_description():
 
     namespace = LaunchConfiguration("namespace")
     use_sim_time = LaunchConfiguration("use_sim_time")
+    use_joint_state_pub = LaunchConfiguration("use_joint_state_pub")
     robot_description_file = LaunchConfiguration("robot_description_file")
     robot_description = Command(["xacro ", robot_description_file])
 
@@ -49,6 +51,12 @@ def generate_launch_description():
         "use_sim_time",
         default_value="false",
         description="Use simulation (Gazebo) clock if true",
+    )
+
+    declare_use_joint_state_pub_cmd = DeclareLaunchArgument(
+        "use_joint_state_pub",
+        default_value="false",
+        description="Publish zero /joint_states when gimbal and chassis are locked together",
     )
 
     declare_robot_description_file_cmd = DeclareLaunchArgument(
@@ -74,6 +82,21 @@ def generate_launch_description():
                     }
                 ],
             ),
+            Node(
+                package="joint_state_publisher",
+                executable="joint_state_publisher",
+                name="joint_state_publisher",
+                output="screen",
+                condition=IfCondition(use_joint_state_pub),
+                parameters=[
+                    {
+                        "use_sim_time": use_sim_time,
+                        "rate": 50,
+                        "zeros.gimbal_yaw_joint": 0.0,
+                        "zeros.gimbal_roll_joint": 0.0,
+                    }
+                ],
+            ),
         ]
     )
 
@@ -83,6 +106,7 @@ def generate_launch_description():
     # Declare the launch options
     ld.add_action(declare_namespace_cmd)
     ld.add_action(declare_use_sim_time_cmd)
+    ld.add_action(declare_use_joint_state_pub_cmd)
     ld.add_action(declare_robot_description_file_cmd)
 
     # Add the actions to launch all nodes

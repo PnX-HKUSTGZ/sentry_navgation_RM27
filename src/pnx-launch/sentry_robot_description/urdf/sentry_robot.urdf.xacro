@@ -9,7 +9,7 @@
   <!-- MID360 安装于 gimbal_yaw：平移与仿真相同。物理安装 roll -30 deg 已由
        livox_ros_driver2 的 mid360_user_config.json extrinsic_parameter 同时作用于
        点云与 IMU，此处旋转保持为零，避免重复施加同一旋转。 -->
-  <xacro:arg name="gimbal_to_lidar_xyz" default="0.0 0.126 0.130" />
+  <xacro:arg name="gimbal_to_lidar_xyz" default="0.0 -0.126 0.130" />
   <xacro:arg name="gimbal_to_lidar_rpy" default="0 0 0" />
   <xacro:arg name="gimbal_to_imu_xyz" default="$(arg gimbal_to_lidar_xyz)" />
   <xacro:arg name="gimbal_to_imu_rpy" default="$(arg gimbal_to_lidar_rpy)" />
@@ -96,27 +96,6 @@
     <axis xyz="-1 0 0" />
     <limit lower="0.0" upper="${PI/2}" effort="5.0" velocity="1.0" />
   </joint>
-
-  <xacro:macro name="wheel" params="index x y yaw">
-    <link name="wheel_${index}">
-      <xacro:unless value="$(arg use_cad_visual)">
-        <visual>
-          <geometry><cylinder length="${length_wheel}" radius="${radius_wheel}" /></geometry>
-          <material name="cad_wheels" />
-        </visual>
-      </xacro:unless>
-      <xacro:cad_collision mesh="wheel_${index}" />
-    </link>
-    <joint name="base_to_wheel${index}" type="fixed">
-      <parent link="base_link" />
-      <child link="wheel_${index}" />
-      <origin xyz="${x} ${y} 0" rpy="0 ${PI/2} ${yaw}" />
-    </joint>
-  </xacro:macro>
-  <xacro:wheel index="1" x="${wheel_center_offset}" y="${-wheel_center_offset}" yaw="${-PI/4}" />
-  <xacro:wheel index="2" x="${-wheel_center_offset}" y="${wheel_center_offset}" yaw="${-PI/4}" />
-  <xacro:wheel index="3" x="${-wheel_center_offset}" y="${-wheel_center_offset}" yaw="${PI/4}" />
-  <xacro:wheel index="4" x="${wheel_center_offset}" y="${wheel_center_offset}" yaw="${PI/4}" />
 
   <!-- Livox 驱动输出的点云与 IMU 坐标系；Point-LIO body 与 imu_link 对应。 -->
   <link name="left_mid360" />

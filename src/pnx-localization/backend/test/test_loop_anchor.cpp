@@ -170,3 +170,36 @@ TEST(LoopAnchor, WarmResetRejectsMotionAfterReset) {
     EXPECT_FALSE(anchor.needsWorldBase());
   }
 }
+
+
+// 纯里程计导航默认 map←odom = I：不依赖出生点与 epoch==0，且支持人工 /initialpose 重锚。
+TEST(LoopAnchor, OdometryIdentityStartupDefinesMapFromOdom) {
+  LoopAnchor anchor({}, "odometry");
+  anchor.setIdentityOdomStartup();
+  EXPECT_TRUE(anchor.startupPending());
+  EXPECT_FALSE(anchor.needsWorldBase());
+  EXPECT_TRUE(anchor.needsWorldOdom());
+
+  const Pose world_odom = pose(0.2, -0.1, 0.05, 0.4);
+  const Pose world_imu = pose(3.5, 1.2, 0.2, -0.3);  // 即使已移动超过 max_startup_offset 或 epoch>0 仍可建立 map→odom=I
+  const auto f = frame(2, world_imu);
+  EXPECT_FALSE(anchor.firstPrior(f, std::nullopt));
+  EXPECT_TRUE(anchor.startupPending());
+
+  const auto prior = anchor.firstPrior(f, world_odom);
+  ASSERT_TRUE(prior);
+  // map_odom = estimated * f.odom^{-1} * world_odom = Identity
+  expectPose(prior->pose * f.odom.inverse() * world_odom, Pose::Identity());
+  EXPECT_FALSE(anchor.startupPending());
+  EXPECT_FALSE(anchor.needsWorldOdom());
+  anchor.committed(0);
+  EXPECT_TRUE(anchor.anchored(0));
+  EXPECT_NE(anchor.reason().find("odometry anchored by identity map->odom"), std::string::npos);
+
+  // 后续可通过 RViz /initialpose 重新锚定到地图指定位姿
+  const Pose manual_map_world = pose(5.0, -2.0, 0.0, 1.1);
+  anchor.manual({"A", 2}, manual_map_world);
+  const auto manual_prior = anchor.firstPrior(f, std::nullopt);
+  ASSERT_TRUE(manual_prior);
+  expectPose(manual_prior->pose, manual_map_world * world_imu);
+}

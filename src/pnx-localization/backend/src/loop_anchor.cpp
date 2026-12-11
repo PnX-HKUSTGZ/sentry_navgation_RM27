@@ -5,7 +5,8 @@
 #include <stdexcept>
 
 namespace rm27_backend {
-LoopAnchor::LoopAnchor(LoopAnchorConfig c) : config_(c) {
+LoopAnchor::LoopAnchor(LoopAnchorConfig c, std::string mode)
+    : config_(c), mode_(mode.empty() ? "loop" : std::move(mode)) {
   for (double v : {c.translation_std, c.rotation_std, c.max_startup_offset,
                    c.jump_translation, c.jump_rotation, c.reset_max_speed,
                    c.reset_max_angular_speed, c.reset_max_offset, c.reset_max_gap})
@@ -16,7 +17,13 @@ void LoopAnchor::setStartup(const Pose &map_base) {
   if (!validPose(map_base))
     throw std::invalid_argument("invalid startup pose");
   startup_ = map_base;
+  identity_odom_startup_ = false;
   reason_ = "waiting for startup pose anchor";
+}
+void LoopAnchor::setIdentityOdomStartup() {
+  startup_.reset();
+  identity_odom_startup_ = true;
+  reason_ = "waiting for odometry frame TF";
 }
 PosePrior LoopAnchor::prior(const Pose &map_imu) const {
   PosePrior p;
@@ -100,9 +107,24 @@ LoopAnchor::firstPrior(const Frame &f, const std::optional<Pose> &world_base) {
     pending_source_ = "startup pose";
     return prior(map_imu);
   }
+  if (identity_odom_startup_) {
+    if (!world_base) {
+      reason_ = "waiting for source-time odom TF";
+      return std::nullopt;
+    }
+    const Pose map_imu = world_base->inverse() * f.odom;
+    if (!validPose(map_imu)) {
+      reason_ = "invalid odometry anchor";
+      return std::nullopt;
+    }
+    identity_odom_startup_ = false;
+    pending_source_ = "identity map->odom";
+    return prior(map_imu);
+  }
   // 保留更具体的失败原因（例如前端重置、出生锚作废）；只替换正常运行或初始的描述。
-  if (reason_.rfind("loop anchored", 0) == 0 || reason_.rfind("loop correction", 0) == 0)
-    reason_ = "loop anchor lost; waiting for /initialpose";
+  const std::string anchored_prefix = mode_ + " anchored";
+  if (reason_.rfind(anchored_prefix, 0) == 0 || reason_.rfind("loop correction", 0) == 0)
+    reason_ = mode_ + " anchor lost; waiting for /initialpose";
   else if (reason_ == "waiting for anchor")
     reason_ = "no startup pose; waiting for /initialpose";
   return std::nullopt;
@@ -111,7 +133,7 @@ void LoopAnchor::committed(std::uint64_t segment) {
   anchored_segment_ = segment;
   ever_anchored_ = true;
   ++generation_;
-  reason_ = "loop anchored by " +
+  reason_ = mode_ + " anchored by " +
             (pending_source_.empty() ? std::string("anchor") : pending_source_) +
             " (not map-verified)";
 }
@@ -126,6 +148,7 @@ void LoopAnchor::manual(const Identity &identity, const Pose &map_world) {
     throw std::invalid_argument("invalid manual anchor");
   pending_ = Pending{identity, map_world, "manual /initialpose"};
   startup_.reset();
+  identity_odom_startup_ = false;
   reason_ = "manual anchor pending";
 }
 bool LoopAnchor::frontendReset(const Identity &previous, const Pose &map_base,

@@ -208,10 +208,11 @@ def test_csv_paths_are_unique_and_allow_explicit_override(deployment, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "mode,profile", [("minco", "minco_params.yaml"), ("legacy", "nav2_params.yaml")]
+    "mode,profile,expected_source",
+    [("minco", "minco_params.yaml", "odometry"), ("legacy", "nav2_params.yaml", "prior_map")],
 )
 def test_real_launch_archives_the_selected_driver_without_starting_it(
-    tmp_path, monkeypatch, mode, profile
+    tmp_path, monkeypatch, mode, profile, expected_source
 ):
     from pathlib import Path
     from types import SimpleNamespace
@@ -248,6 +249,6 @@ def test_real_launch_archives_the_selected_driver_without_starting_it(
     run = json.loads((directory / "run.json").read_text())
     assert (run["deployment"], run["localization_source"], run["navigation_mode"]) == (
         "reality",
-        "prior_map",
+        expected_source,
         mode,
     )
